@@ -3,7 +3,7 @@
  * configurada en las variables de entorno (CLAVE_SUPERVISOR).
  */
 const verificarSupervisor = (req, res, next) => {
-  const claveConfigurada = process.env.CLAVE_SUPERVISOR || '1234';
+  const claveConfigurada = process.env.CLAVE_SUPERVISOR;
   const claveRecibida =
     req.headers['x-clave-supervisor'] ||
     (req.body && req.body.clave) ||
