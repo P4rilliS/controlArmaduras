@@ -13,7 +13,8 @@ import {
   RotateCcw,
   AlertCircle,
   Users,
-  Calculator
+  Calculator,
+  Pencil
 } from 'lucide-react';
 import {
   obtenerDatosSupervisor,
@@ -55,13 +56,24 @@ const calcularRangoSemanaCorte = () => {
 };
 
 /**
- * Panel de Supervisión estructurado en 3 pestañas exclusivas:
- * 1. "Control de Armaduras Sin Anillar (Flexibilidad Total)" -> ÚNICA pestaña editable (carga/edición de conteo y liquidación).
- * 2. "Historial de Turnos y Conteo Oficial de Supervisión" -> SOLO REPORTE (tabla/tarjetas de solo lectura + comparativa + filtros).
- * 3. "Resumen por Trabajador (Nómina Acumulada a Transferir)" -> SOLO REPORTE (nómina consolidada + total + exportación CSV).
+ * Formatea una fecha corta ideal para pantallas móviles estrechas (ej. "11/11/26").
+ */
+const formatearFechaCortaMovil = (fechaStr) => {
+  const iso = obtenerFechaLocalISO(fechaStr);
+  if (!iso) return '-';
+  const [anio, mes, dia] = iso.split('-');
+  return `${dia}/${mes}/${anio.slice(2)}`;
+};
+
+/**
+ * Panel de Supervisión estructurado en 3 pestañas exclusivas, optimizado Mobile-First
+ * (interfaz compacta para teléfonos de 360px-430px manteniendo amplitud completa en PC):
+ * 1. "Control de Armaduras Sin Anillar (Flexibilidad Total)" -> ÚNICA pestaña editable.
+ * 2. "Historial de Turnos y Conteo Oficial de Supervisión" -> SOLO REPORTE.
+ * 3. "Resumen por Trabajador (Nómina Acumulada a Transferir)" -> SOLO REPORTE.
  */
 const PanelSupervisor = ({ claveSupervisor, turnosRespaldoLocal = [] }) => {
-  // Pestaña activa (por defecto Pestaña 1: Control de Armaduras Sin Anillar)
+  // Pestaña activa (por defecto Pestaña 1)
   const [pestanaActiva, setPestanaActiva] = useState('control_sin_anillar');
 
   // Inicialización pura y única al montar: Semana de Corte (Vie-Jue)
@@ -83,6 +95,8 @@ const PanelSupervisor = ({ claveSupervisor, turnosRespaldoLocal = [] }) => {
   // ESTADOS DE LA PESTAÑA 1 (ÚNICA PESTAÑA EDITABLE)
   // =========================================================================
   const [turnoControlId, setTurnoControlId] = useState('');
+  const [fechaControlSeleccionada, setFechaControlSeleccionada] = useState('');
+  const [tipoTurnoControlSeleccionado, setTipoTurnoControlSeleccionado] = useState('Primer Turno');
   const [recibidasSinAnillar, setRecibidasSinAnillar] = useState('0');
   const [producidasMaquinaControl, setProducidasMaquinaControl] = useState('0');
   const [dejadasSinAnillar, setDejadasSinAnillar] = useState('0');
@@ -124,7 +138,7 @@ const PanelSupervisor = ({ claveSupervisor, turnosRespaldoLocal = [] }) => {
     setCicloSeleccionado('Todos los registros');
   };
 
-  // Carga únicamente el arreglo crudo de turnos sin tocar jamás los estados de filtro ni la edición en curso
+  // Carga únicamente el arreglo crudo de turnos sin tocar jamás los filtros ni la edición en curso
   const cargarEstadisticas = useCallback(
     async (silencioso = false) => {
       if (!silencioso) {
@@ -165,6 +179,18 @@ const PanelSupervisor = ({ claveSupervisor, turnosRespaldoLocal = [] }) => {
         new Date(a.fechaApertura || a.fecha || a.createdAt || 0)
     );
   }, [todosLosTurnos]);
+
+  // Fechas únicas disponibles para el selector de Fecha de la Fila 1 (Pestaña 1)
+  const fechasDisponiblesControl = useMemo(() => {
+    const mapa = new Map();
+    turnosOrdenados.forEach((t) => {
+      const iso = obtenerFechaLocalISO(t.fecha);
+      if (iso && !mapa.has(iso)) {
+        mapa.set(iso, formatearFechaLegible(t.fecha));
+      }
+    });
+    return Array.from(mapa.entries()).map(([iso, etiqueta]) => ({ iso, etiqueta }));
+  }, [turnosOrdenados]);
 
   const cantidadPendientesGlobal = useMemo(
     () => todosLosTurnos.filter((t) => !esTurnoAuditado(t)).length,
@@ -292,7 +318,15 @@ const PanelSupervisor = ({ claveSupervisor, turnosRespaldoLocal = [] }) => {
       const { sugerenciaRecibidas, sugerenciaMaquina, turnoEncontrado } =
         calcularSugerenciasControl(idNuevo, lista);
 
-      if (turnoEncontrado && (esTurnoAuditado(turnoEncontrado) || turnoEncontrado.controlSinAnillar?.registrado)) {
+      if (turnoEncontrado) {
+        setFechaControlSeleccionada(obtenerFechaLocalISO(turnoEncontrado.fecha));
+        setTipoTurnoControlSeleccionado(turnoEncontrado.tipoTurno || 'Primer Turno');
+      }
+
+      if (
+        turnoEncontrado &&
+        (esTurnoAuditado(turnoEncontrado) || turnoEncontrado.controlSinAnillar?.registrado)
+      ) {
         const rec = obtenerRecibidasSinAnillarTurno(turnoEncontrado);
         const maq = Math.max(0, Number(turnoEncontrado.contadorMaquina) || 0);
         const dej = obtenerDejadasSinAnillarTurno(turnoEncontrado);
@@ -321,14 +355,55 @@ const PanelSupervisor = ({ claveSupervisor, turnosRespaldoLocal = [] }) => {
     [calcularSugerenciasControl, turnosOrdenados]
   );
 
+  // Manejar cambio en selector de Fecha (Fila 1)
+  const manejarCambioFechaControl = (nuevaFechaISO) => {
+    setFechaControlSeleccionada(nuevaFechaISO);
+    const coincidenciaExacta = turnosOrdenados.find(
+      (t) =>
+        obtenerFechaLocalISO(t.fecha) === nuevaFechaISO &&
+        t.tipoTurno === tipoTurnoControlSeleccionado
+    );
+    const cualquieraEnFecha =
+      coincidenciaExacta ||
+      turnosOrdenados.find((t) => obtenerFechaLocalISO(t.fecha) === nuevaFechaISO);
+
+    if (cualquieraEnFecha) {
+      seleccionarTurnoParaControl(cualquieraEnFecha._id, turnosOrdenados);
+    } else {
+      setTurnoControlId('');
+      setErrorControl('No existe un turno registrado para la fecha seleccionada.');
+    }
+  };
+
+  // Manejar cambio en selector de Turno (Fila 1)
+  const manejarCambioTipoTurnoControl = (nuevoTipo) => {
+    setTipoTurnoControlSeleccionado(nuevoTipo);
+    const coincidencia = turnosOrdenados.find(
+      (t) =>
+        obtenerFechaLocalISO(t.fecha) === fechaControlSeleccionada &&
+        t.tipoTurno === nuevoTipo
+    );
+    if (coincidencia) {
+      seleccionarTurnoParaControl(coincidencia._id, turnosOrdenados);
+    } else {
+      setTurnoControlId('');
+      setMensajeControl('');
+      setErrorControl(
+        `No existe un "${nuevoTipo}" abierto para la fecha ${formatearFechaCortaMovil(
+          fechaControlSeleccionada
+        )}.`
+      );
+    }
+  };
+
   // Seleccionar automáticamente el primer turno pendiente (o el más reciente) al cargar por primera vez
   useEffect(() => {
-    if (!turnoControlId && turnosOrdenados.length > 0) {
+    if (!turnoControlId && !fechaControlSeleccionada && turnosOrdenados.length > 0) {
       const primerPendiente = turnosOrdenados.find((t) => !esTurnoAuditado(t));
       const objetivo = primerPendiente || turnosOrdenados[0];
       seleccionarTurnoParaControl(objetivo._id, turnosOrdenados);
     }
-  }, [turnoControlId, turnosOrdenados, seleccionarTurnoParaControl]);
+  }, [turnoControlId, fechaControlSeleccionada, turnosOrdenados, seleccionarTurnoParaControl]);
 
   // Valores numéricos en vivo
   const recibidasNumVivo = Math.max(0, Math.round(Number(recibidasSinAnillar) || 0));
@@ -341,7 +416,6 @@ const PanelSupervisor = ({ claveSupervisor, turnosRespaldoLocal = [] }) => {
     ? Math.max(0, Math.round(Number(armadurasRealizadasControl) || 0))
     : formulaNoNegativaVivo;
 
-  // Manejadores de cambio en los 3 campos base que actualizan automáticamente Realizadas si no hay ajuste manual
   const actualizarCampoBase = (campo, valor) => {
     const rec =
       campo === 'recibidas'
@@ -373,7 +447,6 @@ const PanelSupervisor = ({ claveSupervisor, turnosRespaldoLocal = [] }) => {
     [calcularSugerenciasControl, turnoControlId, turnosOrdenados]
   );
 
-  // Previsualización en vivo de la liquidación del turno que se está editando en Pestaña 1
   const previsualizacionNominaPestana1 = useMemo(() => {
     if (!turnoSeleccionadoControl) return null;
     return calcularLiquidacionTurnoCliente(
@@ -383,14 +456,13 @@ const PanelSupervisor = ({ claveSupervisor, turnosRespaldoLocal = [] }) => {
     );
   }, [turnoSeleccionadoControl, producidasNumVivo, realizadasOficialesNum]);
 
-  // Guardar conteo en Pestaña 1 -> sincroniza Turno + recalcula nómina para Pestañas 2 y 3
   const manejarGuardarControlSinAnillar = async (evento) => {
     evento.preventDefault();
     if (!turnoControlId || !turnoSeleccionadoControl) return;
 
     if (formulaCalculadaVivo < 0 && !ajusteManualRealizadas) {
       setErrorControl(
-        'La fórmula (Recibidas + Máquina) - Dejadas dio un resultado negativo. Verifique las cantidades o ajuste manualmente las Armaduras Realizadas.'
+        'La fórmula (Recibidas + Máquina) - Dejadas dio un resultado negativo. Verifique las cantidades o ajuste manualmente.'
       );
       return;
     }
@@ -421,9 +493,9 @@ const PanelSupervisor = ({ claveSupervisor, turnosRespaldoLocal = [] }) => {
         );
       }
       setMensajeControl(
-        `Conteo guardado y nómina liquidada para ${formatearFechaLegible(
+        `Conteo guardado y nómina liquidada (${formatearFechaCortaMovil(
           turnoSeleccionadoControl.fecha
-        )} (${turnoSeleccionadoControl.tipoTurno}). Las pestañas de Historial y Nómina se actualizaron al instante.`
+        )} · ${turnoSeleccionadoControl.tipoTurno}).`
       );
     } catch (error) {
       if (
@@ -456,9 +528,7 @@ const PanelSupervisor = ({ claveSupervisor, turnosRespaldoLocal = [] }) => {
         setTodosLosTurnos((prev) =>
           prev.map((t) => (String(t._id) === String(turnoControlId) ? actualizadoLocal : t))
         );
-        setMensajeControl(
-          'Conteo guardado y liquidado en memoria local (sin conexión activa a MongoDB).'
-        );
+        setMensajeControl('Conteo guardado y liquidado en respaldo local.');
       } else {
         setErrorControl(error.message || 'No se pudo guardar el conteo oficial del turno.');
       }
@@ -477,41 +547,45 @@ const PanelSupervisor = ({ claveSupervisor, turnosRespaldoLocal = [] }) => {
   const definicionPestanas = [
     {
       id: 'control_sin_anillar',
-      titulo: 'Control de Armaduras Sin Anillar (Flexibilidad Total)',
+      tituloCorto: 'Sin Anillar',
+      tituloCompleto: 'Control de Armaduras Sin Anillar (Flexibilidad Total)',
       subtitulo: 'Única vista editable · Carga de conteo y liquidación',
       icono: Layers,
-      badge: cantidadPendientesGlobal > 0 ? `${cantidadPendientesGlobal} pend.` : null
+      badge: cantidadPendientesGlobal > 0 ? `${cantidadPendientesGlobal}` : null
     },
     {
       id: 'historial_turnos',
-      titulo: 'Historial de Turnos y Conteo Oficial de Supervisión',
+      tituloCorto: 'Historial',
+      tituloCompleto: 'Historial de Turnos y Conteo Oficial de Supervisión',
       subtitulo: 'Solo reporte · Comparativa y trazabilidad',
       icono: BarChart3,
       badge: `${turnosFiltrados.length}`
     },
     {
       id: 'resumen_nomina',
-      titulo: 'Resumen por Trabajador (Nómina Acumulada a Transferir)',
+      tituloCorto: 'Nómina',
+      tituloCompleto: 'Resumen por Trabajador (Nómina Acumulada a Transferir)',
       subtitulo: 'Solo reporte · Nómina oficial y exportación CSV',
       icono: Calculator,
       badge: null
     }
   ];
 
-  // Componente reutilizable de Barra de Filtros para Pestaña 2 y Pestaña 3
+  // Barra de Filtros compacta en móvil (< 640px) y amplia en PC (sm:)
   const renderizarBarraFiltros = (incluirSelectoresDetalle = true) => (
-    <section className="bg-white rounded-2xl shadow-md border border-slate-200 p-4 sm:p-5 space-y-4 w-full">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-2 text-slate-800 font-extrabold text-sm uppercase tracking-wider">
-          <Filter className="w-4 h-4 text-amber-500 shrink-0" />
-          <span>Filtros de Auditoría y Ciclo de Pago</span>
+    <section className="bg-white rounded-2xl shadow-md border border-slate-200 p-3 sm:p-5 space-y-2.5 sm:space-y-4 w-full">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-3">
+        <div className="flex items-center gap-1.5 sm:gap-2 text-slate-800 font-extrabold text-xs sm:text-sm uppercase tracking-wider">
+          <Filter className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-500 shrink-0" />
+          <span>Filtros de Auditoría</span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        {/* Botones rápidos en 1 sola fila uniforme en móvil */}
+        <div className="grid grid-cols-3 gap-1.5 sm:flex sm:flex-wrap sm:items-center sm:gap-2">
           <button
             type="button"
             onClick={aplicarFiltroHoy}
-            className={`min-h-[42px] px-3.5 py-2 rounded-xl font-bold text-xs sm:text-sm transition cursor-pointer ${
+            className={`py-1.5 px-1.5 text-[11px] sm:min-h-[42px] sm:px-3.5 sm:py-2 sm:text-sm rounded-xl font-bold transition cursor-pointer text-center truncate ${
               filtroActivo === 'hoy'
                 ? 'bg-amber-500 text-slate-950 font-extrabold shadow-xs ring-2 ring-amber-600'
                 : 'bg-amber-100 hover:bg-amber-200 text-amber-900'
@@ -522,18 +596,19 @@ const PanelSupervisor = ({ claveSupervisor, turnosRespaldoLocal = [] }) => {
           <button
             type="button"
             onClick={aplicarFiltroSemanaCorte}
-            className={`min-h-[42px] px-3.5 py-2 rounded-xl font-extrabold text-xs sm:text-sm transition cursor-pointer ${
+            className={`py-1.5 px-1.5 text-[11px] sm:min-h-[42px] sm:px-3.5 sm:py-2 sm:text-sm rounded-xl font-extrabold transition cursor-pointer text-center truncate ${
               filtroActivo === 'semana_corte'
                 ? 'bg-emerald-600 text-white shadow-xs ring-2 ring-emerald-700'
                 : 'bg-emerald-100 hover:bg-emerald-200 text-emerald-900'
             }`}
           >
-            Semana de Corte (Vie-Jue)
+            <span className="sm:hidden">Sem. Corte</span>
+            <span className="hidden sm:inline">Semana de Corte (Vie-Jue)</span>
           </button>
           <button
             type="button"
             onClick={limpiarFiltros}
-            className={`min-h-[42px] px-3.5 py-2 rounded-xl font-bold text-xs sm:text-sm transition cursor-pointer ${
+            className={`py-1.5 px-1.5 text-[11px] sm:min-h-[42px] sm:px-3.5 sm:py-2 sm:text-sm rounded-xl font-bold transition cursor-pointer text-center truncate ${
               filtroActivo === 'todos'
                 ? 'bg-slate-900 text-white font-extrabold shadow-xs ring-2 ring-slate-950'
                 : 'bg-slate-100 hover:bg-slate-200 text-slate-600'
@@ -544,13 +619,14 @@ const PanelSupervisor = ({ claveSupervisor, turnosRespaldoLocal = [] }) => {
         </div>
       </div>
 
+      {/* Fecha Desde y Fecha Hasta lado a lado en móvil (grid-cols-2 gap-2) */}
       <div
-        className={`grid grid-cols-1 sm:grid-cols-2 ${
+        className={`grid grid-cols-2 ${
           incluirSelectoresDetalle ? 'lg:grid-cols-4' : 'lg:grid-cols-2'
-        } gap-3 sm:gap-4`}
+        } gap-2 sm:gap-4`}
       >
         <div>
-          <label className="block text-xs font-bold uppercase text-slate-500 mb-1">
+          <label className="block text-[10px] sm:text-xs font-bold uppercase text-slate-500 mb-0.5 sm:mb-1">
             Fecha Desde
           </label>
           <input
@@ -561,12 +637,12 @@ const PanelSupervisor = ({ claveSupervisor, turnosRespaldoLocal = [] }) => {
               setFiltroActivo('personalizado');
               setCicloSeleccionado('Rango personalizado');
             }}
-            className="w-full min-h-[46px] rounded-xl border border-slate-300 px-3.5 py-2 text-sm sm:text-base font-semibold text-slate-800"
+            className="w-full h-9 sm:min-h-[46px] rounded-xl border border-slate-300 px-2 sm:px-3.5 text-xs sm:text-base font-semibold text-slate-800"
           />
         </div>
 
         <div>
-          <label className="block text-xs font-bold uppercase text-slate-500 mb-1">
+          <label className="block text-[10px] sm:text-xs font-bold uppercase text-slate-500 mb-0.5 sm:mb-1">
             Fecha Hasta
           </label>
           <input
@@ -577,20 +653,20 @@ const PanelSupervisor = ({ claveSupervisor, turnosRespaldoLocal = [] }) => {
               setFiltroActivo('personalizado');
               setCicloSeleccionado('Rango personalizado');
             }}
-            className="w-full min-h-[46px] rounded-xl border border-slate-300 px-3.5 py-2 text-sm sm:text-base font-semibold text-slate-800"
+            className="w-full h-9 sm:min-h-[46px] rounded-xl border border-slate-300 px-2 sm:px-3.5 text-xs sm:text-base font-semibold text-slate-800"
           />
         </div>
 
         {incluirSelectoresDetalle && (
           <>
             <div>
-              <label className="block text-xs font-bold uppercase text-slate-500 mb-1">
+              <label className="block text-[10px] sm:text-xs font-bold uppercase text-slate-500 mb-0.5 sm:mb-1">
                 Tipo de Turno
               </label>
               <select
                 value={tipoTurno}
                 onChange={(e) => setTipoTurno(e.target.value)}
-                className="w-full min-h-[46px] rounded-xl border border-slate-300 px-3.5 py-2 text-sm sm:text-base font-semibold text-slate-800 bg-white cursor-pointer"
+                className="w-full h-9 sm:min-h-[46px] rounded-xl border border-slate-300 px-2 sm:px-3.5 text-xs sm:text-base font-semibold text-slate-800 bg-white cursor-pointer"
               >
                 <option value="Todos">Todos los Turnos</option>
                 <option value="Primer Turno">Primer Turno</option>
@@ -599,19 +675,19 @@ const PanelSupervisor = ({ claveSupervisor, turnosRespaldoLocal = [] }) => {
             </div>
 
             <div>
-              <label className="block text-xs font-bold uppercase text-slate-500 mb-1">
-                Estado de Auditoría / Turno
+              <label className="block text-[10px] sm:text-xs font-bold uppercase text-slate-500 mb-0.5 sm:mb-1">
+                Estado
               </label>
               <select
                 value={estadoTurno}
                 onChange={(e) => setEstadoTurno(e.target.value)}
-                className="w-full min-h-[46px] rounded-xl border border-slate-300 px-3.5 py-2 text-sm sm:text-base font-semibold text-slate-800 bg-white cursor-pointer"
+                className="w-full h-9 sm:min-h-[46px] rounded-xl border border-slate-300 px-2 sm:px-3.5 text-xs sm:text-base font-semibold text-slate-800 bg-white cursor-pointer"
               >
-                <option value="Todos">Todos los registros</option>
-                <option value="Pendiente">Pendientes de conteo</option>
-                <option value="Auditado">Auditados / Liquidados</option>
-                <option value="Cerrado">Solo Cerrados</option>
-                <option value="En Progreso">Solo En Progreso</option>
+                <option value="Todos">Todos</option>
+                <option value="Pendiente">Pendientes</option>
+                <option value="Auditado">Auditados</option>
+                <option value="Cerrado">Cerrados</option>
+                <option value="En Progreso">En Progreso</option>
               </select>
             </div>
           </>
@@ -621,17 +697,17 @@ const PanelSupervisor = ({ claveSupervisor, turnosRespaldoLocal = [] }) => {
   );
 
   return (
-    <div className="space-y-5 w-full max-w-7xl mx-auto">
-      {/* CABECERA PRINCIPAL DEL PANEL DEL SUPERVISOR */}
-      <div className="bg-slate-900 text-white p-4 sm:p-6 rounded-2xl shadow-lg border-l-8 border-amber-500 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <span className="text-xs font-extrabold uppercase tracking-widest text-amber-400">
+    <div className="space-y-3 sm:space-y-5 w-full max-w-7xl mx-auto">
+      {/* CABECERA PRINCIPAL (Compacta en móvil, amplia en PC) */}
+      <div className="bg-slate-900 text-white p-3 sm:p-6 rounded-2xl shadow-lg border-l-4 sm:border-l-8 border-amber-500 flex items-center justify-between gap-2 sm:gap-4">
+        <div className="min-w-0">
+          <span className="hidden sm:inline-block text-xs font-extrabold uppercase tracking-widest text-amber-400">
             Auditoría y Liquidación Centralizada
           </span>
-          <h2 className="text-xl sm:text-2xl font-black tracking-tight mt-0.5">
-            Panel de Supervisión de Armaduras
+          <h2 className="text-base sm:text-2xl font-black tracking-tight sm:mt-0.5 truncate">
+            Panel de Supervisión
           </h2>
-          <p className="text-xs sm:text-sm text-slate-300 mt-1">
+          <p className="hidden sm:block text-sm text-slate-300 mt-1">
             Registre los conteos en la Pestaña 1 para alimentar automáticamente el Historial
             Oficial y la Nómina Semanal.
           </p>
@@ -641,17 +717,20 @@ const PanelSupervisor = ({ claveSupervisor, turnosRespaldoLocal = [] }) => {
           type="button"
           onClick={() => cargarEstadisticas(false)}
           disabled={cargando}
-          className="min-h-[46px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-sm border border-slate-700 transition cursor-pointer shrink-0"
+          className="py-2 px-3 sm:min-h-[46px] sm:px-4 sm:py-2.5 inline-flex items-center justify-center gap-1.5 sm:gap-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs sm:text-sm border border-slate-700 transition cursor-pointer shrink-0"
         >
-          <RefreshCw className={`w-4 h-4 shrink-0 ${cargando ? 'animate-spin' : ''}`} />
-          <span>Actualizar datos</span>
+          <RefreshCw
+            className={`w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 ${cargando ? 'animate-spin' : ''}`}
+          />
+          <span className="hidden sm:inline">Actualizar datos</span>
+          <span className="sm:hidden">Refrescar</span>
         </button>
       </div>
 
-      {/* BARRA DE NAVEGACIÓN POR 3 PESTAÑAS EXCLUSIVAS (RESPONSIVE) */}
+      {/* 1. BARRA DE PESTAÑAS COMPACTA EN MÓVIL (1 sola línea delgada) Y AMPLIA EN PC */}
       <nav
         aria-label="Pestañas del Panel de Supervisión"
-        className="bg-white rounded-2xl shadow-md border border-slate-200 p-2 grid grid-cols-1 md:grid-cols-3 gap-2 w-full"
+        className="bg-white rounded-2xl shadow-md border border-slate-200 p-1.5 sm:p-2 grid grid-cols-3 gap-1.5 sm:flex sm:gap-2 w-full"
       >
         {definicionPestanas.map((tab) => {
           const Icono = tab.icono;
@@ -661,31 +740,36 @@ const PanelSupervisor = ({ claveSupervisor, turnosRespaldoLocal = [] }) => {
               key={tab.id}
               type="button"
               onClick={() => setPestanaActiva(tab.id)}
-              className={`text-left p-3.5 rounded-xl border-2 transition-all flex items-start gap-3 cursor-pointer ${
+              className={`sm:flex-1 py-2 px-2 text-xs sm:p-3.5 rounded-xl border-2 transition-all flex items-center justify-center sm:items-start sm:justify-start gap-1.5 sm:gap-3 cursor-pointer ${
                 activa
                   ? 'bg-slate-900 border-amber-500 text-white shadow-md'
                   : 'bg-slate-50 border-transparent text-slate-700 hover:bg-slate-100 hover:border-slate-200'
               }`}
             >
               <div
-                className={`p-2 rounded-lg shrink-0 ${
-                  activa ? 'bg-amber-500 text-slate-950' : 'bg-white text-slate-600 border border-slate-200'
+                className={`p-1 sm:p-2 rounded-md sm:rounded-lg shrink-0 ${
+                  activa
+                    ? 'bg-amber-500 text-slate-950'
+                    : 'bg-white text-slate-600 border border-slate-200'
                 }`}
               >
-                <Icono className="w-5 h-5" />
+                <Icono className="w-3.5 h-3.5 sm:w-5 sm:h-5" />
               </div>
-              <div className="min-w-0 flex-1">
-                <div className="flex items-start justify-between gap-2">
+
+              <div className="min-w-0 sm:flex-1 text-left">
+                <div className="flex items-center sm:items-start justify-between gap-1 sm:gap-2">
                   <span
-                    className={`font-extrabold text-xs sm:text-sm leading-snug block ${
+                    className={`font-extrabold text-xs sm:text-sm leading-tight truncate sm:whitespace-normal ${
                       activa ? 'text-white' : 'text-slate-900'
                     }`}
                   >
-                    {tab.titulo}
+                    <span className="sm:hidden">{tab.tituloCorto}</span>
+                    <span className="hidden sm:inline">{tab.tituloCompleto}</span>
                   </span>
+
                   {tab.badge && (
                     <span
-                      className={`text-[10px] font-black px-2 py-0.5 rounded-full shrink-0 ${
+                      className={`text-[10px] font-black px-1.5 sm:px-2 py-0.5 rounded-full shrink-0 ${
                         tab.id === 'control_sin_anillar'
                           ? 'bg-amber-500 text-slate-950'
                           : activa
@@ -697,8 +781,9 @@ const PanelSupervisor = ({ claveSupervisor, turnosRespaldoLocal = [] }) => {
                     </span>
                   )}
                 </div>
+
                 <span
-                  className={`text-[11px] font-medium block mt-0.5 ${
+                  className={`hidden sm:block text-[11px] font-medium mt-0.5 ${
                     activa ? 'text-slate-300' : 'text-slate-500'
                   }`}
                 >
@@ -711,75 +796,112 @@ const PanelSupervisor = ({ claveSupervisor, turnosRespaldoLocal = [] }) => {
       </nav>
 
       {avisoModoLocal && (
-        <div className="bg-amber-50 border-l-4 border-amber-500 p-4 rounded-xl text-amber-900 text-sm font-medium">
-          Mostrando registros almacenados en el respaldo local del dispositivo (sin conexión activa
-          a MongoDB).
+        <div className="bg-amber-50 border-l-4 border-amber-500 p-2.5 sm:p-4 rounded-xl text-amber-900 text-xs sm:text-sm font-medium">
+          Mostrando registros del respaldo local del dispositivo (sin conexión activa a MongoDB).
         </div>
       )}
 
       {/* =====================================================================
           PESTAÑA 1: CONTROL DE ARMADURAS SIN ANILLAR (FLEXIBILIDAD TOTAL)
-          ÚNICA PESTAÑA EDITABLE — SINCRONIZA CON TURNO Y RECALCULA NÓMINA
+          ÚNICA PESTAÑA EDITABLE — FORMULARIO ULTRA-COMPACTO EN MÓVIL
          ===================================================================== */}
       {pestanaActiva === 'control_sin_anillar' && (
-        <div className="space-y-5">
+        <div className="space-y-3 sm:space-y-5">
           <section className="bg-white rounded-2xl shadow-lg border-2 border-amber-400/80 overflow-hidden w-full">
-            <div className="bg-slate-900 text-white px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2.5">
-                <Layers className="w-5 h-5 text-amber-400 shrink-0" />
+            <div className="bg-slate-900 text-white px-3 sm:px-6 py-2.5 sm:py-4 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Layers className="w-4 h-4 sm:w-5 sm:h-5 text-amber-400 shrink-0" />
                 <div>
-                  <h3 className="font-bold text-base sm:text-lg">
-                    Control de Armaduras Sin Anillar (Flexibilidad Total)
+                  <h3 className="font-bold text-sm sm:text-lg leading-tight">
+                    <span className="sm:hidden">Control Sin Anillar</span>
+                    <span className="hidden sm:inline">
+                      Control de Armaduras Sin Anillar (Flexibilidad Total)
+                    </span>
                   </h3>
-                  <p className="text-xs text-slate-300">
+                  <p className="hidden sm:block text-xs text-slate-300">
                     Única vista de carga y edición. Al guardar, actualiza el turno oficial y
                     recalcula automáticamente la nómina.
                   </p>
                 </div>
               </div>
 
-              <span className="text-xs font-extrabold bg-amber-500/20 text-amber-300 border border-amber-400/30 px-3 py-1 rounded-full">
-                Fórmula: (Recibidas + Máquina) - Dejadas = Realizadas
-              </span>
+              {turnoSeleccionadoControl && (
+                <span
+                  className={`inline-flex items-center gap-1 text-[10px] sm:text-xs font-extrabold px-2.5 py-0.5 sm:py-1 rounded-full ${
+                    esTurnoAuditado(turnoSeleccionadoControl)
+                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/30'
+                      : 'bg-amber-500/20 text-amber-300 border border-amber-400/30'
+                  }`}
+                >
+                  {esTurnoAuditado(turnoSeleccionadoControl) ? (
+                    <>
+                      <CheckCircle2 className="w-3 h-3" /> Auditado
+                    </>
+                  ) : (
+                    <>
+                      <AlertCircle className="w-3 h-3" /> Pendiente
+                    </>
+                  )}
+                </span>
+              )}
             </div>
 
-            <form onSubmit={manejarGuardarControlSinAnillar} className="p-4 sm:p-6 space-y-5">
+            <form
+              onSubmit={manejarGuardarControlSinAnillar}
+              className="p-3 sm:p-6 space-y-2.5 sm:space-y-5"
+            >
               {turnosOrdenados.length === 0 ? (
-                <div className="p-8 text-center text-slate-500 text-sm">
-                  No hay turnos registrados en el sistema todavía. Cuando se abra un turno en
-                  planta aparecerá aquí para cargar su conteo oficial.
+                <div className="p-6 text-center text-slate-500 text-xs sm:text-sm">
+                  No hay turnos registrados todavía. Cuando se abra un turno en planta aparecerá
+                  aquí para cargar su conteo oficial.
                 </div>
               ) : (
                 <>
-                  {/* Selector del Turno a Auditar */}
-                  <div className="space-y-3">
-                    <label
-                      htmlFor="selector-turno-control"
-                      className="block text-xs font-extrabold uppercase tracking-wider text-slate-600"
-                    >
-                      Seleccione el Turno (Fecha y Tipo de Turno) *
-                    </label>
-                    <select
-                      id="selector-turno-control"
-                      value={turnoControlId}
-                      onChange={(e) => seleccionarTurnoParaControl(e.target.value, turnosOrdenados)}
-                      className="w-full min-h-[50px] rounded-xl border-2 border-slate-300 px-3.5 py-2.5 text-sm sm:text-base font-bold text-slate-900 bg-slate-50 focus:border-amber-500 focus:outline-none cursor-pointer"
-                    >
-                      {turnosOrdenados.map((t) => {
-                        const aud = esTurnoAuditado(t);
-                        return (
-                          <option key={t._id} value={t._id}>
-                            {aud ? '✅ [Auditado] ' : '⏳ [Pendiente] '}
-                            {formatearFechaLegible(t.fecha)} — {t.tipoTurno} (Inicio:{' '}
-                            {t.horaApertura || '--:--'} | Cierre:{' '}
-                            {t.estado === 'Cerrado' ? t.horaCierre || '--:--' : 'En curso'})
+                  {/* FILA 1: Fecha a la izquierda y Turno a la derecha (grid-cols-2 gap-2) */}
+                  <div className="grid grid-cols-2 gap-2 sm:gap-4">
+                    <div>
+                      <label
+                        htmlFor="selector-fecha-control"
+                        className="block text-[10px] sm:text-xs font-extrabold uppercase tracking-wider text-slate-600 mb-0.5 sm:mb-1.5"
+                      >
+                        Fecha
+                      </label>
+                      <select
+                        id="selector-fecha-control"
+                        value={fechaControlSeleccionada}
+                        onChange={(e) => manejarCambioFechaControl(e.target.value)}
+                        className="w-full h-9 sm:min-h-[48px] rounded-xl border-2 border-slate-300 px-2 sm:px-3.5 text-xs sm:text-base font-bold text-slate-900 bg-slate-50 focus:border-amber-500 focus:outline-none cursor-pointer"
+                      >
+                        {fechasDisponiblesControl.map((f) => (
+                          <option key={f.iso} value={f.iso}>
+                            {f.etiqueta}
                           </option>
-                        );
-                      })}
-                    </select>
+                        ))}
+                      </select>
+                    </div>
 
-                    {/* Tarjeta informativa de asistencia del turno seleccionado */}
-                    {turnoSeleccionadoControl && (() => {
+                    <div>
+                      <label
+                        htmlFor="selector-turno-tipo-control"
+                        className="block text-[10px] sm:text-xs font-extrabold uppercase tracking-wider text-slate-600 mb-0.5 sm:mb-1.5"
+                      >
+                        Turno
+                      </label>
+                      <select
+                        id="selector-turno-tipo-control"
+                        value={tipoTurnoControlSeleccionado}
+                        onChange={(e) => manejarCambioTipoTurnoControl(e.target.value)}
+                        className="w-full h-9 sm:min-h-[48px] rounded-xl border-2 border-slate-300 px-2 sm:px-3.5 text-xs sm:text-base font-bold text-slate-900 bg-slate-50 focus:border-amber-500 focus:outline-none cursor-pointer"
+                      >
+                        <option value="Primer Turno">Primer Turno</option>
+                        <option value="Segundo Turno">Segundo Turno</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {/* Cintillo compacto de asistencia del turno seleccionado */}
+                  {turnoSeleccionadoControl &&
+                    (() => {
                       const { puestoMaquina, puestoAnillador, puestoEstabilizador } =
                         obtenerPuestosNormalizadosTurno(turnoSeleccionadoControl);
                       const maqPres = Boolean(puestoMaquina.asistio && puestoMaquina.trabajador);
@@ -788,93 +910,73 @@ const PanelSupervisor = ({ claveSupervisor, turnosRespaldoLocal = [] }) => {
                         puestoEstabilizador.asistio && puestoEstabilizador.trabajador
                       );
                       return (
-                        <div className="bg-slate-50 rounded-xl border border-slate-200 p-3.5 flex flex-wrap items-center justify-between gap-3">
-                          <div className="flex flex-wrap items-center gap-2 text-xs">
-                            <span className="font-extrabold uppercase text-slate-500 mr-1">
-                              Asistencia registrada:
-                            </span>
-                            <span
-                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border font-bold ${
-                                maqPres
-                                  ? 'bg-amber-50 text-amber-950 border-amber-200'
-                                  : 'bg-slate-100 text-slate-500 border-slate-200'
-                              }`}
-                            >
-                              Máquina:{' '}
-                              <strong className={maqPres ? 'text-slate-900' : 'text-rose-600'}>
-                                {maqPres ? puestoMaquina.trabajador : 'Falta'}
-                              </strong>
-                            </span>
-                            <span
-                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border font-bold ${
-                                aniPres
-                                  ? 'bg-sky-50 text-sky-950 border-sky-200'
-                                  : 'bg-slate-100 text-slate-500 border-slate-200'
-                              }`}
-                            >
-                              Anillador:{' '}
-                              <strong>{aniPres ? puestoAnillador.trabajador : 'Falta'}</strong>
-                            </span>
-                            <span
-                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border font-bold ${
-                                estPres
-                                  ? 'bg-emerald-50 text-emerald-950 border-emerald-200'
-                                  : 'bg-slate-100 text-slate-500 border-slate-200'
-                              }`}
-                            >
-                              Estabilizador:{' '}
-                              <strong>{estPres ? puestoEstabilizador.trabajador : 'Falta'}</strong>
-                            </span>
-                            {turnoSeleccionadoControl.esProduccionInterna && (
-                              <span className="px-2.5 py-1 rounded-lg bg-purple-100 text-purple-900 border border-purple-200 font-extrabold">
-                                Producción Interna / Sin Nómina ($0.00)
-                              </span>
-                            )}
-                          </div>
-
+                        <div className="bg-slate-50 rounded-xl border border-slate-200 px-2.5 py-1.5 sm:p-3 flex flex-wrap items-center gap-1.5 text-[11px] sm:text-xs">
+                          <span className="font-extrabold uppercase text-slate-500 hidden sm:inline">
+                            Asistencia:
+                          </span>
                           <span
-                            className={`inline-flex items-center gap-1 text-xs font-extrabold px-2.5 py-1 rounded-full ${
-                              esTurnoAuditado(turnoSeleccionadoControl)
-                                ? 'bg-emerald-100 text-emerald-800'
-                                : 'bg-amber-100 text-amber-900'
+                            className={`px-2 py-0.5 rounded-md border font-bold ${
+                              maqPres
+                                ? 'bg-amber-50 text-amber-950 border-amber-200'
+                                : 'bg-slate-100 text-slate-500 border-slate-200'
                             }`}
                           >
-                            {esTurnoAuditado(turnoSeleccionadoControl) ? (
-                              <>
-                                <CheckCircle2 className="w-3.5 h-3.5" /> Auditado / Liquidado
-                              </>
-                            ) : (
-                              <>
-                                <AlertCircle className="w-3.5 h-3.5" /> Pendiente de conteo
-                              </>
-                            )}
+                            Máq:{' '}
+                            <strong className={maqPres ? 'text-slate-900' : 'text-rose-600'}>
+                              {maqPres ? puestoMaquina.trabajador : 'Falta'}
+                            </strong>
                           </span>
+                          <span
+                            className={`px-2 py-0.5 rounded-md border font-bold ${
+                              aniPres
+                                ? 'bg-sky-50 text-sky-950 border-sky-200'
+                                : 'bg-slate-100 text-slate-500 border-slate-200'
+                            }`}
+                          >
+                            Ani:{' '}
+                            <strong>{aniPres ? puestoAnillador.trabajador : 'Falta'}</strong>
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded-md border font-bold ${
+                              estPres
+                                ? 'bg-emerald-50 text-emerald-950 border-emerald-200'
+                                : 'bg-slate-100 text-slate-500 border-slate-200'
+                            }`}
+                          >
+                            Est:{' '}
+                            <strong>{estPres ? puestoEstabilizador.trabajador : 'Falta'}</strong>
+                          </span>
+                          {turnoSeleccionadoControl.esProduccionInterna && (
+                            <span className="px-2 py-0.5 rounded-md bg-purple-100 text-purple-900 border border-purple-200 font-extrabold">
+                              Prod. Interna ($0.00)
+                            </span>
+                          )}
                         </div>
                       );
                     })()}
-                  </div>
 
-                  {/* 4 Inputs de Conteo Físico y Producción Oficial */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-                    {/* 1. Armaduras Recibidas Sin Anillar */}
-                    <div className="bg-slate-50 p-4 rounded-xl border border-slate-200">
-                      <div className="flex items-center justify-between gap-1 mb-1.5">
+                  {/* FILA 2: Los 3 Inputs Numéricos en 3 columnas (grid-cols-3 gap-2) */}
+                  <div className="grid grid-cols-3 gap-2 sm:gap-4">
+                    {/* 1. Recibidas */}
+                    <div className="bg-slate-50 p-2 sm:p-4 rounded-xl border border-slate-200">
+                      <div className="flex items-center justify-between gap-1 mb-1">
                         <label
                           htmlFor="input-recibidas"
-                          className="text-xs font-extrabold uppercase text-slate-700"
+                          className="text-[11px] sm:text-xs font-extrabold uppercase text-slate-700 truncate"
                         >
-                          1. Recibidas Sin Anillar
+                          <span className="sm:hidden">Recibidas</span>
+                          <span className="hidden sm:inline">1. Recibidas Sin Anillar</span>
                         </label>
                         <button
                           type="button"
                           onClick={() =>
                             actualizarCampoBase('recibidas', String(sugerenciaRecibidasActual))
                           }
-                          className="text-[11px] font-bold text-amber-700 hover:text-amber-900 inline-flex items-center gap-1 cursor-pointer"
+                          className="hidden sm:inline-flex text-[11px] font-bold text-amber-700 hover:text-amber-900 items-center gap-1 cursor-pointer shrink-0"
                           title="Usar saldo dejado del turno anterior"
                         >
                           <RotateCcw className="w-3 h-3" />
-                          Sugerido: {sugerenciaRecibidasActual}
+                          Sug: {sugerenciaRecibidasActual}
                         </button>
                       </div>
                       <input
@@ -885,23 +987,35 @@ const PanelSupervisor = ({ claveSupervisor, turnosRespaldoLocal = [] }) => {
                         step="1"
                         value={recibidasSinAnillar}
                         onChange={(e) => actualizarCampoBase('recibidas', e.target.value)}
-                        className="w-full min-h-[50px] rounded-xl border-2 border-slate-300 bg-white px-3.5 py-2 text-xl font-black text-slate-900 focus:border-amber-500 focus:outline-none"
+                        className="w-full h-9 sm:min-h-[50px] rounded-lg sm:rounded-xl border-2 border-slate-300 bg-white px-2 sm:px-3.5 text-sm sm:text-xl text-center sm:text-left font-bold sm:font-black text-slate-900 focus:border-amber-500 focus:outline-none"
                       />
-                      <span className="text-[11px] text-slate-500 block mt-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          actualizarCampoBase('recibidas', String(sugerenciaRecibidasActual))
+                        }
+                        className="sm:hidden mt-1 w-full text-[10px] font-bold text-amber-700 text-center truncate cursor-pointer"
+                      >
+                        Sug: {sugerenciaRecibidasActual}
+                      </button>
+                      <span className="hidden sm:block text-[11px] text-slate-500 mt-1">
                         Sugerido del turno anterior (100% editable).
                       </span>
                     </div>
 
-                    {/* 2. Producidas por Máquina (contadorMaquina) */}
-                    <div className="bg-amber-50/60 p-4 rounded-xl border border-amber-200">
-                      <div className="flex items-center justify-between gap-1 mb-1.5">
+                    {/* 2. Máquina */}
+                    <div className="bg-amber-50/60 p-2 sm:p-4 rounded-xl border border-amber-200">
+                      <div className="flex items-center justify-between gap-1 mb-1">
                         <label
                           htmlFor="input-maquina"
-                          className="text-xs font-extrabold uppercase text-amber-900"
+                          className="text-[11px] sm:text-xs font-extrabold uppercase text-amber-900 truncate"
                         >
-                          2. Producidas por Máquina
+                          <span className="sm:hidden">Máquina</span>
+                          <span className="hidden sm:inline">2. Producidas por Máquina</span>
                         </label>
-                        <span className="text-[11px] font-bold text-amber-800">$0.35/ud</span>
+                        <span className="hidden sm:inline text-[11px] font-bold text-amber-800">
+                          $0.35/ud
+                        </span>
                       </div>
                       <input
                         id="input-maquina"
@@ -911,23 +1025,29 @@ const PanelSupervisor = ({ claveSupervisor, turnosRespaldoLocal = [] }) => {
                         step="1"
                         value={producidasMaquinaControl}
                         onChange={(e) => actualizarCampoBase('maquina', e.target.value)}
-                        className="w-full min-h-[50px] rounded-xl border-2 border-amber-300 bg-white px-3.5 py-2 text-xl font-black text-slate-900 focus:border-amber-600 focus:outline-none"
+                        className="w-full h-9 sm:min-h-[50px] rounded-lg sm:rounded-xl border-2 border-amber-300 bg-white px-2 sm:px-3.5 text-sm sm:text-xl text-center sm:text-left font-bold sm:font-black text-slate-900 focus:border-amber-600 focus:outline-none"
                       />
-                      <span className="text-[11px] text-amber-800 block mt-1">
+                      <span className="sm:hidden block mt-1 text-[10px] font-bold text-amber-800 text-center">
+                        $0.35/ud
+                      </span>
+                      <span className="hidden sm:block text-[11px] text-amber-800 mt-1">
                         Contador oficial de máquina del turno.
                       </span>
                     </div>
 
-                    {/* 3. Armaduras Dejadas Sin Anillar */}
-                    <div className="bg-slate-50 p-4 rounded-xl border border-slate-200">
-                      <div className="flex items-center justify-between gap-1 mb-1.5">
+                    {/* 3. Dejadas */}
+                    <div className="bg-slate-50 p-2 sm:p-4 rounded-xl border border-slate-200">
+                      <div className="flex items-center justify-between gap-1 mb-1">
                         <label
                           htmlFor="input-dejadas"
-                          className="text-xs font-extrabold uppercase text-slate-700"
+                          className="text-[11px] sm:text-xs font-extrabold uppercase text-slate-700 truncate"
                         >
-                          3. Dejadas Sin Anillar
+                          <span className="sm:hidden">Dejadas</span>
+                          <span className="hidden sm:inline">3. Dejadas Sin Anillar</span>
                         </label>
-                        <span className="text-[11px] font-bold text-slate-500">Al cierre</span>
+                        <span className="hidden sm:inline text-[11px] font-bold text-slate-500">
+                          Al cierre
+                        </span>
                       </div>
                       <input
                         id="input-dejadas"
@@ -937,44 +1057,28 @@ const PanelSupervisor = ({ claveSupervisor, turnosRespaldoLocal = [] }) => {
                         step="1"
                         value={dejadasSinAnillar}
                         onChange={(e) => actualizarCampoBase('dejadas', e.target.value)}
-                        className="w-full min-h-[50px] rounded-xl border-2 border-slate-300 bg-white px-3.5 py-2 text-xl font-black text-slate-900 focus:border-amber-500 focus:outline-none"
+                        className="w-full h-9 sm:min-h-[50px] rounded-lg sm:rounded-xl border-2 border-slate-300 bg-white px-2 sm:px-3.5 text-sm sm:text-xl text-center sm:text-left font-bold sm:font-black text-slate-900 focus:border-amber-500 focus:outline-none"
                       />
-                      <span className="text-[11px] text-slate-500 block mt-1">
+                      <span className="sm:hidden block mt-1 text-[10px] font-semibold text-slate-500 text-center">
+                        Saldo fin
+                      </span>
+                      <span className="hidden sm:block text-[11px] text-slate-500 mt-1">
                         Conteo físico al cierre (sugerencia al siguiente).
                       </span>
                     </div>
+                  </div>
 
-                    {/* 4. Armaduras Realizadas / Estabilizadas Oficiales */}
-                    <div className="bg-emerald-50/90 p-4 rounded-xl border-2 border-emerald-400">
-                      <div className="flex items-center justify-between gap-1 mb-1.5">
-                        <label
-                          htmlFor="input-realizadas"
-                          className="text-xs font-extrabold uppercase text-emerald-900"
-                        >
-                          4. Realizadas / Estab.
-                        </label>
-                        {ajusteManualRealizadas ? (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setAjusteManualRealizadas(false);
-                              setArmadurasRealizadasControl(String(formulaNoNegativaVivo));
-                            }}
-                            className="text-[11px] font-bold text-emerald-800 hover:underline inline-flex items-center gap-1 cursor-pointer"
-                          >
-                            <RotateCcw className="w-3 h-3" />
-                            Fórmula ({formulaNoNegativaVivo})
-                          </button>
-                        ) : (
-                          <span className="text-[11px] font-bold text-emerald-800">$0.30/ud</span>
-                        )}
-                      </div>
+                  {/* FILA 3: Tira horizontal delgada con Resultado en vivo (editable si se ajusta) + Nómina */}
+                  <div className="bg-emerald-50 border-2 border-emerald-400 rounded-xl py-1.5 px-3 sm:p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-extrabold text-emerald-900">Anilladas Reales:</span>
                       <input
                         id="input-realizadas"
                         type="number"
                         inputMode="numeric"
                         min="0"
                         step="1"
+                        aria-label="Armaduras Realizadas Oficiales"
                         value={
                           ajusteManualRealizadas
                             ? armadurasRealizadasControl
@@ -984,100 +1088,98 @@ const PanelSupervisor = ({ claveSupervisor, turnosRespaldoLocal = [] }) => {
                           setAjusteManualRealizadas(true);
                           setArmadurasRealizadasControl(e.target.value);
                         }}
-                        className="w-full min-h-[50px] rounded-xl border-2 border-emerald-400 bg-white px-3.5 py-2 text-xl font-black text-emerald-800 focus:border-emerald-600 focus:outline-none"
+                        className="w-16 sm:w-24 h-7 sm:h-9 rounded-lg border border-emerald-400 bg-white px-1.5 text-center font-black text-sm sm:text-lg text-emerald-800 focus:border-emerald-600 focus:outline-none"
                       />
-                      <span className="text-[11px] font-bold text-emerald-800 block mt-1">
-                        {ajusteManualRealizadas
-                          ? `Ajuste manual activo (Fórmula: ${formulaCalculadaVivo})`
-                          : `Auto: (${recibidasNumVivo} + ${producidasNumVivo}) - ${dejadasNumVivo} = ${formulaCalculadaVivo}`}
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Previsualización en vivo de la liquidación del turno antes de guardar */}
-                  {previsualizacionNominaPestana1 && (
-                    <div className="bg-slate-900 text-white rounded-2xl p-4 space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-700 pb-2.5">
-                        <div className="flex items-center gap-2 text-xs sm:text-sm font-extrabold">
-                          <DollarSign className="w-4 h-4 text-emerald-400 shrink-0" />
-                          <span>Previsualización de Liquidación Financiera del Turno</span>
-                        </div>
-                        <span className="bg-emerald-500 text-slate-950 font-black text-xs sm:text-sm px-3 py-1 rounded-full">
-                          Total Nómina Turno:{' '}
-                          {formatearMonedaUSD(previsualizacionNominaPestana1.totalNominaTurno)}
-                        </span>
-                      </div>
-
-                      {turnoSeleccionadoControl?.esProduccionInterna ? (
-                        <p className="text-xs text-purple-200 font-semibold">
-                          Modo Producción Interna / Supervisor: se registrará el inventario y la
-                          producción oficial generando $0.00 en nómina.
-                        </p>
-                      ) : previsualizacionNominaPestana1.pagosPersonal.length === 0 ? (
-                        <p className="text-xs text-slate-300 italic">
-                          No hay trabajadores con asistencia registrada en este turno ($0.00).
-                        </p>
-                      ) : (
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                          {previsualizacionNominaPestana1.pagosPersonal.map((pago, idx) => (
-                            <div
-                              key={`${pago.nombre}-${idx}`}
-                              className="bg-slate-800/90 border border-slate-700 rounded-xl p-3 flex items-center justify-between gap-2"
-                            >
-                              <div className="min-w-0">
-                                <span className="font-black text-white text-sm block truncate">
-                                  {pago.nombre}{' '}
-                                  <span className="text-[11px] font-semibold text-amber-300">
-                                    ({pago.puesto})
-                                  </span>
-                                </span>
-                                <span className="text-[11px] text-slate-300 block">
-                                  {pago.detalleBase}
-                                </span>
-                              </div>
-                              <span className="text-base font-black text-emerald-400 shrink-0">
-                                {formatearMonedaUSD(pago.montoPagar)}
-                              </span>
-                            </div>
-                          ))}
-                        </div>
+                      <span className="font-bold text-emerald-800">uds.</span>
+                      {ajusteManualRealizadas && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAjusteManualRealizadas(false);
+                            setArmadurasRealizadasControl(String(formulaNoNegativaVivo));
+                          }}
+                          className="text-[11px] font-bold text-emerald-700 underline inline-flex items-center gap-0.5 cursor-pointer"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          Auto ({formulaNoNegativaVivo})
+                        </button>
                       )}
                     </div>
-                  )}
 
-                  {/* Observación y Botón Guardar */}
-                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
+                    {previsualizacionNominaPestana1 && (
+                      <div className="flex items-center gap-1.5 ml-auto">
+                        <span className="hidden sm:inline text-xs font-semibold text-emerald-800">
+                          ({recibidasNumVivo} + {producidasNumVivo}) - {dejadasNumVivo} ·
+                        </span>
+                        <span className="bg-slate-900 text-emerald-400 font-black px-2.5 py-0.5 sm:py-1 rounded-lg text-xs sm:text-sm">
+                          Nómina: {formatearMonedaUSD(previsualizacionNominaPestana1.totalNominaTurno)}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Previsualización detallada por trabajador (compacta en móvil, 3 cols en PC) */}
+                  {previsualizacionNominaPestana1 &&
+                    !turnoSeleccionadoControl?.esProduccionInterna &&
+                    previsualizacionNominaPestana1.pagosPersonal.length > 0 && (
+                      <div className="hidden sm:grid sm:grid-cols-3 gap-2.5 bg-slate-900 text-white rounded-xl p-3">
+                        {previsualizacionNominaPestana1.pagosPersonal.map((pago, idx) => (
+                          <div
+                            key={`${pago.nombre}-${idx}`}
+                            className="bg-slate-800/90 border border-slate-700 rounded-xl p-2.5 flex items-center justify-between gap-2"
+                          >
+                            <div className="min-w-0">
+                              <span className="font-black text-white text-xs block truncate">
+                                {pago.nombre}{' '}
+                                <span className="text-[10px] font-semibold text-amber-300">
+                                  ({pago.puesto})
+                                </span>
+                              </span>
+                              <span className="text-[11px] text-slate-300 block">
+                                {pago.detalleBase}
+                              </span>
+                            </div>
+                            <span className="text-sm font-black text-emerald-400 shrink-0">
+                              {formatearMonedaUSD(pago.montoPagar)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                  {/* Observación opcional + Botón Guardar compacto en móvil */}
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 sm:gap-3">
                     <input
                       type="text"
-                      placeholder="Observación opcional del supervisor (ej. ajuste de inventario físico)..."
+                      placeholder="Observación opcional..."
                       value={observacionControl}
                       onChange={(e) => setObservacionControl(e.target.value)}
-                      className="flex-1 min-h-[48px] rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-medium text-slate-800 focus:border-amber-500 focus:outline-none"
+                      className="flex-1 h-9 sm:min-h-[48px] rounded-xl border border-slate-300 px-3 text-xs sm:text-sm font-medium text-slate-800 focus:border-amber-500 focus:outline-none"
                     />
 
                     <button
                       type="submit"
                       disabled={guardandoControl || !turnoControlId}
-                      className="min-h-[48px] inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-sm sm:text-base shadow-lg shadow-emerald-600/20 transition cursor-pointer disabled:opacity-50 shrink-0"
+                      className="py-2.5 px-4 sm:min-h-[48px] sm:px-6 sm:py-3 inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-sm sm:text-base shadow-md shadow-emerald-600/20 transition cursor-pointer disabled:opacity-50 shrink-0"
                     >
-                      <Save className="w-5 h-5 shrink-0" />
+                      <Save className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
                       <span>
                         {guardandoControl
-                          ? 'Guardando y Liquidando...'
-                          : 'Guardar Conteo y Liquidar Turno'}
+                          ? 'Guardando...'
+                          : 'Guardar Conteo y Liquidar'}
                       </span>
                     </button>
                   </div>
 
                   {errorControl && (
-                    <div className="bg-rose-50 border-l-4 border-rose-600 px-4 py-3 rounded-xl text-xs sm:text-sm font-bold text-rose-800">
+                    <div className="bg-rose-50 border-l-4 border-rose-600 px-3 py-2 rounded-xl text-xs sm:text-sm font-bold text-rose-800">
                       {errorControl}
                     </div>
                   )}
 
                   {mensajeControl && (
-                    <div className="bg-emerald-50 border-l-4 border-emerald-600 px-4 py-3 rounded-xl text-xs sm:text-sm font-bold text-emerald-900 flex items-center gap-2">
-                      <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
+                    <div className="bg-emerald-50 border-l-4 border-emerald-600 px-3 py-2 rounded-xl text-xs sm:text-sm font-bold text-emerald-900 flex items-center gap-2">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                       <span>{mensajeControl}</span>
                     </div>
                   )}
@@ -1086,59 +1188,80 @@ const PanelSupervisor = ({ claveSupervisor, turnosRespaldoLocal = [] }) => {
             </form>
           </section>
 
-          {/* Acceso rápido a turnos recientes para seleccionarlos con 1 clic en Pestaña 1 */}
+          {/* Historial inferior de Pestaña 1: Tarjetas ultra-compactas de 2 líneas */}
           {turnosOrdenados.length > 0 && (
             <section className="bg-white rounded-2xl shadow-md border border-slate-200 overflow-hidden w-full">
-              <div className="bg-slate-800 text-white px-4 sm:px-6 py-3.5 flex items-center justify-between gap-2">
+              <div className="bg-slate-800 text-white px-3 sm:px-6 py-2.5 sm:py-3.5 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <Clock className="w-4 h-4 text-amber-400 shrink-0" />
-                  <h4 className="font-extrabold text-sm">
-                    Turnos Recientes (Toque uno para cargar o editar su conteo arriba)
+                  <Clock className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-400 shrink-0" />
+                  <h4 className="font-extrabold text-xs sm:text-sm">
+                    Registros Recientes (Tocar para editar)
                   </h4>
                 </div>
-                <span className="text-xs font-bold text-slate-300">
-                  Últimos {Math.min(turnosOrdenados.length, 10)}
+                <span className="text-[11px] font-bold text-slate-300">
+                  {Math.min(turnosOrdenados.length, 12)} turnos
                 </span>
               </div>
 
-              <div className="p-3 sm:p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 bg-slate-50/70">
-                {turnosOrdenados.slice(0, 10).map((t) => {
+              <div className="p-2.5 sm:p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 sm:gap-2.5 bg-slate-50/70">
+                {turnosOrdenados.slice(0, 12).map((t) => {
                   const aud = esTurnoAuditado(t);
                   const seleccionado = String(t._id) === String(turnoControlId);
+                  const rec = aud ? obtenerRecibidasSinAnillarTurno(t) : 0;
+                  const maq = aud ? Number(t.contadorMaquina) || 0 : 0;
+                  const dej = aud ? obtenerDejadasSinAnillarTurno(t) : 0;
+                  const real = aud ? obtenerArmadurasProcesadasTurno(t) : 0;
+
                   return (
                     <button
                       key={t._id}
                       type="button"
                       onClick={() => seleccionarTurnoParaControl(t._id, turnosOrdenados)}
-                      className={`text-left p-3 rounded-xl border-2 transition cursor-pointer ${
+                      className={`text-left p-2.5 sm:p-3 rounded-xl border-2 transition cursor-pointer space-y-1 ${
                         seleccionado
                           ? 'bg-amber-50 border-amber-500 shadow-xs'
                           : 'bg-white border-slate-200 hover:border-slate-300'
                       }`}
                     >
+                      {/* Línea 1: Fecha + Turno + Total Realizadas en badge verde */}
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-black text-xs text-slate-900 truncate">
-                          {formatearFechaLegible(t.fecha)}
-                        </span>
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="font-black text-xs text-slate-900 truncate">
+                            <span className="sm:hidden">{formatearFechaCortaMovil(t.fecha)}</span>
+                            <span className="hidden sm:inline">
+                              {formatearFechaLegible(t.fecha)}
+                            </span>
+                          </span>
+                          <span
+                            className={`text-[10px] font-extrabold px-1.5 py-0.5 rounded shrink-0 ${
+                              t.tipoTurno === 'Primer Turno'
+                                ? 'bg-amber-100 text-amber-900'
+                                : 'bg-sky-100 text-sky-900'
+                            }`}
+                          >
+                            {t.tipoTurno === 'Primer Turno' ? '1° Turno' : '2° Turno'}
+                          </span>
+                        </div>
+
                         <span
-                          className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full shrink-0 ${
+                          className={`text-[11px] font-black px-2 py-0.5 rounded-full shrink-0 ${
                             aud
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : 'bg-amber-100 text-amber-900'
+                              ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                              : 'bg-amber-100 text-amber-900 border border-amber-300'
                           }`}
                         >
-                          {aud ? 'Auditado' : 'Pendiente'}
+                          {aud ? `${real} uds.` : 'Pendiente'}
                         </span>
                       </div>
-                      <div className="flex items-center justify-between gap-2 mt-1 text-[11px] text-slate-600 font-semibold">
-                        <span>{t.tipoTurno}</span>
-                        <span>
-                          Máq: <strong>{aud ? Number(t.contadorMaquina) || 0 : '--'}</strong> ·
-                          Real:{' '}
-                          <strong className="text-emerald-700">
-                            {aud ? obtenerArmadurasProcesadasTurno(t) : '--'}
-                          </strong>
+
+                      {/* Línea 2: Rec: X | Máq: Y | Dej: Z + icono discreto de editar */}
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600 font-semibold">
+                        <span className="truncate">
+                          Rec: <strong className="text-slate-800">{aud ? rec : '--'}</strong> | Máq:{' '}
+                          <strong className="text-slate-900">{aud ? maq : '--'}</strong> | Dej:{' '}
+                          <strong className="text-amber-700">{aud ? dej : '--'}</strong>
                         </span>
+                        <Pencil className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                       </div>
                     </button>
                   );
@@ -1151,56 +1274,55 @@ const PanelSupervisor = ({ claveSupervisor, turnosRespaldoLocal = [] }) => {
 
       {/* =====================================================================
           PESTAÑA 2: HISTORIAL DE TURNOS Y CONTEO OFICIAL DE SUPERVISIÓN
-          (MODO ESTRICTAMENTE DE SOLO LECTURA — SIN INPUTS NI BOTONES DE EDICIÓN)
+          (MODO ESTRICTAMENTE DE SOLO LECTURA — COMPACTO EN MÓVIL)
          ===================================================================== */}
       {pestanaActiva === 'historial_turnos' && (
-        <div className="space-y-5">
+        <div className="space-y-3 sm:space-y-5">
           {/* 1. Comparativa Primer Turno vs. Segundo Turno */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-6">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 sm:gap-6">
             {/* Tarjeta Primer Turno */}
-            <div className="bg-white rounded-2xl shadow-md border border-slate-200 p-4 sm:p-6">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-4 mb-4">
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-amber-500/15 text-amber-600 flex items-center justify-center font-black shrink-0">
+            <div className="bg-white rounded-2xl shadow-md border border-slate-200 p-3 sm:p-6">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5 sm:pb-4 mb-2.5 sm:mb-4">
+                <div className="flex items-center gap-2.5 sm:gap-3">
+                  <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl bg-amber-500/15 text-amber-600 flex items-center justify-center font-black text-xs sm:text-base shrink-0">
                     1°
                   </div>
                   <div>
-                    <h3 className="font-extrabold text-base sm:text-lg text-slate-900">
+                    <h3 className="font-extrabold text-sm sm:text-lg text-slate-900">
                       Primer Turno
                     </h3>
-                    <p className="text-xs text-slate-500 font-semibold">
-                      {primerTurnoStats.turnosAuditados} de {primerTurnoStats.cantidadTurnos} turnos
-                      auditados
+                    <p className="text-[11px] sm:text-xs text-slate-500 font-semibold">
+                      {primerTurnoStats.turnosAuditados}/{primerTurnoStats.cantidadTurnos} auditados
                     </p>
                   </div>
                 </div>
-                <span className="px-3 py-1 rounded-full bg-amber-100 text-amber-800 text-xs font-black">
+                <span className="px-2.5 py-0.5 sm:px-3 sm:py-1 rounded-full bg-amber-100 text-amber-800 text-[11px] sm:text-xs font-black">
                   Eficiencia: {primerTurnoStats.rendimiento}%
                 </span>
               </div>
 
               <div className="grid grid-cols-3 gap-2 sm:gap-3 text-center">
-                <div className="bg-slate-50 p-2.5 sm:p-3 rounded-xl">
-                  <span className="text-[11px] font-bold uppercase text-slate-400 block">
+                <div className="bg-slate-50 p-2 sm:p-3 rounded-xl">
+                  <span className="text-[10px] sm:text-[11px] font-bold uppercase text-slate-400 block">
                     Máquina
                   </span>
-                  <span className="text-lg sm:text-xl font-black text-slate-800">
+                  <span className="text-base sm:text-xl font-black text-slate-800">
                     {primerTurnoStats.totalMaquina.toLocaleString('es-ES')}
                   </span>
                 </div>
-                <div className="bg-slate-50 p-2.5 sm:p-3 rounded-xl">
-                  <span className="text-[11px] font-bold uppercase text-slate-400 block">
+                <div className="bg-slate-50 p-2 sm:p-3 rounded-xl">
+                  <span className="text-[10px] sm:text-[11px] font-bold uppercase text-slate-400 block">
                     Realizadas
                   </span>
-                  <span className="text-lg sm:text-xl font-black text-emerald-600">
+                  <span className="text-base sm:text-xl font-black text-emerald-600">
                     {primerTurnoStats.totalEstabilizadas.toLocaleString('es-ES')}
                   </span>
                 </div>
-                <div className="bg-emerald-50 p-2.5 sm:p-3 rounded-xl border border-emerald-200">
-                  <span className="text-[11px] font-bold uppercase text-emerald-700 block">
-                    Mano de Obra
+                <div className="bg-emerald-50 p-2 sm:p-3 rounded-xl border border-emerald-200">
+                  <span className="text-[10px] sm:text-[11px] font-bold uppercase text-emerald-700 block">
+                    Nómina
                   </span>
-                  <span className="text-lg sm:text-xl font-black text-emerald-700">
+                  <span className="text-base sm:text-xl font-black text-emerald-700">
                     {formatearMonedaUSD(primerTurnoStats.totalNomina)}
                   </span>
                 </div>
@@ -1208,49 +1330,49 @@ const PanelSupervisor = ({ claveSupervisor, turnosRespaldoLocal = [] }) => {
             </div>
 
             {/* Tarjeta Segundo Turno */}
-            <div className="bg-white rounded-2xl shadow-md border border-slate-200 p-4 sm:p-6">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-4 mb-4">
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-sky-500/15 text-sky-600 flex items-center justify-center font-black shrink-0">
+            <div className="bg-white rounded-2xl shadow-md border border-slate-200 p-3 sm:p-6">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5 sm:pb-4 mb-2.5 sm:mb-4">
+                <div className="flex items-center gap-2.5 sm:gap-3">
+                  <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl bg-sky-500/15 text-sky-600 flex items-center justify-center font-black text-xs sm:text-base shrink-0">
                     2°
                   </div>
                   <div>
-                    <h3 className="font-extrabold text-base sm:text-lg text-slate-900">
+                    <h3 className="font-extrabold text-sm sm:text-lg text-slate-900">
                       Segundo Turno
                     </h3>
-                    <p className="text-xs text-slate-500 font-semibold">
-                      {segundoTurnoStats.turnosAuditados} de {segundoTurnoStats.cantidadTurnos}{' '}
-                      turnos auditados
+                    <p className="text-[11px] sm:text-xs text-slate-500 font-semibold">
+                      {segundoTurnoStats.turnosAuditados}/{segundoTurnoStats.cantidadTurnos}{' '}
+                      auditados
                     </p>
                   </div>
                 </div>
-                <span className="px-3 py-1 rounded-full bg-sky-100 text-sky-800 text-xs font-black">
+                <span className="px-2.5 py-0.5 sm:px-3 sm:py-1 rounded-full bg-sky-100 text-sky-800 text-[11px] sm:text-xs font-black">
                   Eficiencia: {segundoTurnoStats.rendimiento}%
                 </span>
               </div>
 
               <div className="grid grid-cols-3 gap-2 sm:gap-3 text-center">
-                <div className="bg-slate-50 p-2.5 sm:p-3 rounded-xl">
-                  <span className="text-[11px] font-bold uppercase text-slate-400 block">
+                <div className="bg-slate-50 p-2 sm:p-3 rounded-xl">
+                  <span className="text-[10px] sm:text-[11px] font-bold uppercase text-slate-400 block">
                     Máquina
                   </span>
-                  <span className="text-lg sm:text-xl font-black text-slate-800">
+                  <span className="text-base sm:text-xl font-black text-slate-800">
                     {segundoTurnoStats.totalMaquina.toLocaleString('es-ES')}
                   </span>
                 </div>
-                <div className="bg-slate-50 p-2.5 sm:p-3 rounded-xl">
-                  <span className="text-[11px] font-bold uppercase text-slate-400 block">
+                <div className="bg-slate-50 p-2 sm:p-3 rounded-xl">
+                  <span className="text-[10px] sm:text-[11px] font-bold uppercase text-slate-400 block">
                     Realizadas
                   </span>
-                  <span className="text-lg sm:text-xl font-black text-emerald-600">
+                  <span className="text-base sm:text-xl font-black text-emerald-600">
                     {segundoTurnoStats.totalEstabilizadas.toLocaleString('es-ES')}
                   </span>
                 </div>
-                <div className="bg-emerald-50 p-2.5 sm:p-3 rounded-xl border border-emerald-200">
-                  <span className="text-[11px] font-bold uppercase text-emerald-700 block">
-                    Mano de Obra
+                <div className="bg-emerald-50 p-2 sm:p-3 rounded-xl border border-emerald-200">
+                  <span className="text-[10px] sm:text-[11px] font-bold uppercase text-emerald-700 block">
+                    Nómina
                   </span>
-                  <span className="text-lg sm:text-xl font-black text-emerald-700">
+                  <span className="text-base sm:text-xl font-black text-emerald-700">
                     {formatearMonedaUSD(segundoTurnoStats.totalNomina)}
                   </span>
                 </div>
@@ -1263,37 +1385,37 @@ const PanelSupervisor = ({ claveSupervisor, turnosRespaldoLocal = [] }) => {
 
           {/* 3. Reporte Oficial de Turnos (Solo Lectura) */}
           <section className="bg-white rounded-2xl shadow-md border border-slate-200 w-full overflow-hidden">
-            <div className="bg-slate-900 text-white px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2.5">
-                <BarChart3 className="w-5 h-5 text-amber-400 shrink-0" />
+            <div className="bg-slate-900 text-white px-3.5 sm:px-6 py-3 sm:py-4 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <BarChart3 className="w-4 h-4 sm:w-5 sm:h-5 text-amber-400 shrink-0" />
                 <div>
-                  <h3 className="font-bold text-base sm:text-lg">
-                    Historial de Turnos y Conteo Oficial de Supervisión
+                  <h3 className="font-bold text-sm sm:text-lg">
+                    Historial de Turnos y Conteo Oficial
                   </h3>
-                  <p className="text-[11px] text-slate-300">
+                  <p className="hidden sm:block text-[11px] text-slate-300">
                     Vista de reporte oficial (solo lectura). Para modificar un conteo, utilice la
                     Pestaña 1.
                   </p>
                 </div>
               </div>
-              <span className="text-xs font-bold bg-slate-800 text-amber-300 px-3 py-1 rounded-full shrink-0">
+              <span className="text-xs font-bold bg-slate-800 text-amber-300 px-2.5 py-0.5 sm:px-3 sm:py-1 rounded-full shrink-0">
                 {turnosFiltrados.length} turnos
               </span>
             </div>
 
             {turnosFiltrados.length === 0 ? (
-              <div className="p-10 sm:p-12 text-center text-slate-500">
-                <p className="font-bold text-base text-slate-700">
+              <div className="p-8 sm:p-12 text-center text-slate-500">
+                <p className="font-bold text-sm sm:text-base text-slate-700">
                   No se encontraron turnos con los filtros seleccionados.
                 </p>
-                <p className="text-sm mt-1">
+                <p className="text-xs sm:text-sm mt-1">
                   Ajuste el rango de fechas o presione &quot;Ver Todo&quot;.
                 </p>
               </div>
             ) : (
               <>
-                {/* VISTA EN TARJETAS PARA MÓVILES Y TABLETS (block xl:hidden) - SOLO LECTURA */}
-                <div className="block xl:hidden p-3 sm:p-4 bg-slate-50/70 space-y-3.5 w-full">
+                {/* VISTA EN TARJETAS PARA MÓVILES Y TABLETS (block xl:hidden) — COMPACTA */}
+                <div className="block xl:hidden p-2.5 sm:p-4 bg-slate-50/70 space-y-2.5 sm:space-y-3.5 w-full">
                   {turnosFiltrados.map((turno) => {
                     const expandido = turnoExpandidoId === turno._id;
                     const auditado = esTurnoAuditado(turno);
@@ -1320,16 +1442,21 @@ const PanelSupervisor = ({ claveSupervisor, turnosRespaldoLocal = [] }) => {
                       <div
                         key={turno._id}
                         onClick={() => toggleDetalleTurno(turno._id)}
-                        className="bg-white rounded-2xl border border-slate-200/90 shadow-xs hover:shadow-md transition-all p-4 cursor-pointer select-none w-full"
+                        className="bg-white rounded-2xl border border-slate-200/90 shadow-xs hover:shadow-md transition-all p-3 sm:p-4 cursor-pointer select-none w-full"
                       >
                         {/* Fila Superior: Fecha, Turno y Estado */}
-                        <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-100">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-black text-sm sm:text-base text-slate-900">
-                              {formatearFechaLegible(turno.fecha)}
+                        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
+                          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                            <span className="font-black text-xs sm:text-base text-slate-900">
+                              <span className="sm:hidden">
+                                {formatearFechaCortaMovil(turno.fecha)}
+                              </span>
+                              <span className="hidden sm:inline">
+                                {formatearFechaLegible(turno.fecha)}
+                              </span>
                             </span>
                             <span
-                              className={`inline-block px-2.5 py-0.5 rounded-lg text-xs font-extrabold ${
+                              className={`inline-block px-2 py-0.5 rounded-lg text-[11px] sm:text-xs font-extrabold ${
                                 turno.tipoTurno === 'Primer Turno'
                                   ? 'bg-amber-100 text-amber-900'
                                   : 'bg-sky-100 text-sky-900'
@@ -1338,7 +1465,7 @@ const PanelSupervisor = ({ claveSupervisor, turnosRespaldoLocal = [] }) => {
                               {turno.tipoTurno}
                             </span>
                             {turno.esProduccionInterna && (
-                              <span className="inline-block px-2.5 py-0.5 rounded-lg text-xs font-extrabold bg-purple-100 text-purple-900 border border-purple-200">
+                              <span className="inline-block px-2 py-0.5 rounded-lg text-[10px] sm:text-xs font-extrabold bg-purple-100 text-purple-900 border border-purple-200">
                                 Prod. Interna ($0.00)
                               </span>
                             )}
@@ -1346,13 +1473,13 @@ const PanelSupervisor = ({ claveSupervisor, turnosRespaldoLocal = [] }) => {
 
                           <div className="flex items-center gap-1.5">
                             {auditado ? (
-                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-200">
-                                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-full text-[11px] sm:text-xs font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                                <CheckCircle2 className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
                                 Auditado
                               </span>
                             ) : (
-                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-extrabold bg-amber-100 text-amber-900 border border-amber-300">
-                                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-full text-[11px] sm:text-xs font-extrabold bg-amber-100 text-amber-900 border border-amber-300">
+                                <AlertCircle className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
                                 Pendiente
                               </span>
                             )}
@@ -1365,45 +1492,45 @@ const PanelSupervisor = ({ claveSupervisor, turnosRespaldoLocal = [] }) => {
                         </div>
 
                         {/* Fila de Puestos y Horario */}
-                        <div className="mt-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                          <div className="flex flex-col items-start gap-1.5">
+                        <div className="mt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                          <div className="flex flex-wrap sm:flex-col items-start gap-1 sm:gap-1.5">
                             <span
-                              className={`inline-flex items-center gap-1 text-xs font-bold px-2.5 py-0.5 rounded-md border whitespace-nowrap ${
+                              className={`inline-flex items-center gap-1 text-[11px] sm:text-xs font-bold px-2 py-0.5 rounded-md border whitespace-nowrap ${
                                 maqPresente
                                   ? 'bg-amber-50 text-amber-950 border-amber-200'
                                   : 'bg-slate-100 text-slate-500 border-slate-200'
                               }`}
                             >
                               <span className="text-[10px] uppercase font-extrabold opacity-75">
-                                Máquina:
+                                Máq:
                               </span>
                               <strong className={maqPresente ? 'text-slate-900' : 'text-rose-600'}>
                                 {maqPresente ? puestoMaquina.trabajador : 'Falta'}
                               </strong>
                             </span>
                             <span
-                              className={`inline-flex items-center gap-1 text-xs font-bold px-2.5 py-0.5 rounded-md border whitespace-nowrap ${
+                              className={`inline-flex items-center gap-1 text-[11px] sm:text-xs font-bold px-2 py-0.5 rounded-md border whitespace-nowrap ${
                                 aniPresente
                                   ? 'bg-sky-50 text-sky-950 border-sky-200'
                                   : 'bg-slate-100 text-slate-500 border-slate-200'
                               }`}
                             >
                               <span className="text-[10px] uppercase font-extrabold opacity-75">
-                                Anillador:
+                                Ani:
                               </span>
                               <strong className={aniPresente ? 'text-slate-900' : 'text-slate-500'}>
                                 {aniPresente ? puestoAnillador.trabajador : 'Falta'}
                               </strong>
                             </span>
                             <span
-                              className={`inline-flex items-center gap-1 text-xs font-bold px-2.5 py-0.5 rounded-md border whitespace-nowrap ${
+                              className={`inline-flex items-center gap-1 text-[11px] sm:text-xs font-bold px-2 py-0.5 rounded-md border whitespace-nowrap ${
                                 estPresente
                                   ? 'bg-emerald-50 text-emerald-950 border-emerald-200'
                                   : 'bg-slate-100 text-slate-500 border-slate-200'
                               }`}
                             >
                               <span className="text-[10px] uppercase font-extrabold opacity-75">
-                                Estabilizador:
+                                Est:
                               </span>
                               <strong className={estPresente ? 'text-slate-900' : 'text-slate-500'}>
                                 {estPresente ? puestoEstabilizador.trabajador : 'Falta'}
@@ -1411,142 +1538,126 @@ const PanelSupervisor = ({ claveSupervisor, turnosRespaldoLocal = [] }) => {
                             </span>
                           </div>
 
-                          <div className="bg-slate-900 text-white px-3 py-2 rounded-xl flex flex-wrap items-center gap-3 text-xs shrink-0">
-                            <div>
-                              <span className="text-[10px] font-bold uppercase text-slate-400 block">
-                                Apertura
-                              </span>
-                              <span className="font-black text-emerald-400">
+                          <div className="bg-slate-900 text-white px-2.5 py-1.5 sm:px-3 sm:py-2 rounded-xl flex items-center justify-between sm:justify-start gap-2.5 text-[11px] sm:text-xs shrink-0">
+                            <span>
+                              <span className="text-slate-400">Ini:</span>{' '}
+                              <strong className="text-emerald-400">
                                 {turno.horaApertura || '--:--'}
-                              </span>
-                            </div>
-                            <div className="h-6 w-px bg-slate-700 hidden sm:block" />
-                            <div>
-                              <span className="text-[10px] font-bold uppercase text-slate-400 block">
-                                Cierre
-                              </span>
-                              <span className="font-black text-amber-400">
+                              </strong>
+                            </span>
+                            <span>
+                              <span className="text-slate-400">Fin:</span>{' '}
+                              <strong className="text-amber-400">
                                 {turno.estado === 'Cerrado'
                                   ? turno.horaCierre || '--:--'
                                   : 'En curso'}
-                              </span>
-                            </div>
-                            <div className="h-6 w-px bg-slate-700 hidden sm:block" />
-                            <div>
-                              <span className="text-[10px] font-bold uppercase text-slate-400 block">
-                                Duración
-                              </span>
-                              <span className="font-black text-sky-300">
-                                {calcularDuracionTurno(turno)}
-                              </span>
-                            </div>
+                              </strong>
+                            </span>
+                            <span className="font-black text-sky-300">
+                              {calcularDuracionTurno(turno)}
+                            </span>
                           </div>
                         </div>
 
-                        {/* Cuadrícula de Métricas: Recibidas, Máquina, Dejadas, Realizadas */}
-                        <div className="bg-slate-50 rounded-xl p-2.5 grid grid-cols-2 sm:grid-cols-4 gap-2 text-center border border-slate-100 my-2.5">
+                        {/* Cuadrícula de Métricas: Recibidas, Máquina, Dejadas, Realizadas (4 cols compactas) */}
+                        <div className="bg-slate-50 rounded-xl p-2 grid grid-cols-4 gap-1.5 sm:gap-2 text-center border border-slate-100 my-2">
                           <div>
-                            <span className="text-[10px] font-bold uppercase text-slate-400 block">
+                            <span className="text-[9px] sm:text-[10px] font-bold uppercase text-slate-400 block">
                               Recibidas
                             </span>
-                            <span className="text-sm font-black text-slate-700">
+                            <span className="text-xs sm:text-sm font-black text-slate-700">
                               {auditado ? cantRecibidas.toLocaleString('es-ES') : '--'}
                             </span>
                           </div>
 
                           <div>
-                            <span className="text-[10px] font-bold uppercase text-slate-400 block">
+                            <span className="text-[9px] sm:text-[10px] font-bold uppercase text-slate-400 block">
                               Máquina
                             </span>
-                            <span className="text-sm font-black text-slate-900">
+                            <span className="text-xs sm:text-sm font-black text-slate-900">
                               {auditado ? cantMaquina.toLocaleString('es-ES') : '--'}
                             </span>
                           </div>
 
                           <div>
-                            <span className="text-[10px] font-bold uppercase text-slate-400 block">
+                            <span className="text-[9px] sm:text-[10px] font-bold uppercase text-slate-400 block">
                               Dejadas
                             </span>
-                            <span className="text-sm font-black text-amber-700">
+                            <span className="text-xs sm:text-sm font-black text-amber-700">
                               {auditado ? cantDejadas.toLocaleString('es-ES') : '--'}
                             </span>
                           </div>
 
                           <div>
-                            <span className="text-[10px] font-bold uppercase text-slate-400 block">
+                            <span className="text-[9px] sm:text-[10px] font-bold uppercase text-slate-400 block">
                               Realizadas
                             </span>
-                            <span className="text-emerald-600 font-black text-sm">
+                            <span className="text-emerald-600 font-black text-xs sm:text-sm">
                               {auditado ? cantProcesadas.toLocaleString('es-ES') : '--'}
                             </span>
                           </div>
                         </div>
 
-                        {/* Pie de Tarjeta: Liquidación y Toggle Detalle (Sin botones de edición) */}
-                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        {/* Pie de Tarjeta: Liquidación y Toggle Detalle */}
+                        <div className="flex items-center justify-between gap-2 pt-0.5">
                           {auditado && liquidacion ? (
-                            <div className="inline-flex items-center gap-1.5 bg-emerald-50 border border-emerald-200 text-emerald-800 px-3 py-1.5 rounded-xl text-xs sm:text-sm font-black">
-                              <DollarSign className="w-4 h-4 text-emerald-600 shrink-0" />
+                            <div className="inline-flex items-center gap-1 bg-emerald-50 border border-emerald-200 text-emerald-800 px-2.5 py-1 rounded-xl text-xs sm:text-sm font-black">
+                              <DollarSign className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                               <span>
-                                Liquidación: {formatearMonedaUSD(liquidacion.totalNominaTurno)}
+                                {formatearMonedaUSD(liquidacion.totalNominaTurno)}
                               </span>
                             </div>
                           ) : (
-                            <span className="text-xs font-bold text-amber-700">
-                              Liquidación: $0.00 (Pendiente de conteo)
+                            <span className="text-[11px] font-bold text-amber-700">
+                              $0.00 (Sin auditar)
                             </span>
                           )}
 
-                          <div className="inline-flex items-center gap-1 text-xs font-bold text-slate-500 ml-auto">
-                            <span>{expandido ? 'Ocultar detalle' : 'Ver desglose'}</span>
+                          <div className="inline-flex items-center gap-1 text-[11px] sm:text-xs font-bold text-slate-500 ml-auto">
+                            <span>{expandido ? 'Ocultar' : 'Desglose'}</span>
                             {expandido ? (
-                              <ChevronUp className="w-4 h-4 text-slate-500 shrink-0" />
+                              <ChevronUp className="w-3.5 h-3.5 text-slate-500 shrink-0" />
                             ) : (
-                              <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" />
+                              <ChevronDown className="w-3.5 h-3.5 text-slate-500 shrink-0" />
                             )}
                           </div>
                         </div>
 
                         {/* Detalle Expandido (Solo Lectura) */}
                         {expandido && (
-                          <div className="mt-3.5 pt-3.5 border-t border-slate-200 space-y-3 w-full">
+                          <div className="mt-2.5 pt-2.5 border-t border-slate-200 space-y-2 w-full">
                             {auditado && liquidacion ? (
                               <div className="rounded-xl border border-emerald-400/80 w-full overflow-hidden">
-                                <div className="bg-slate-900 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3 text-xs w-full">
-                                  <div className="flex items-center gap-2 min-w-0">
-                                    <DollarSign className="w-4 h-4 text-emerald-400 shrink-0" />
-                                    <h4 className="font-extrabold text-xs sm:text-sm">
-                                      Desglose Individual de Liquidación Oficial
-                                    </h4>
-                                  </div>
-                                  <span className="bg-emerald-500 text-slate-950 font-black px-2.5 py-1 rounded-full self-start sm:self-auto">
-                                    Total: {formatearMonedaUSD(liquidacion.totalNominaTurno)}
+                                <div className="bg-slate-900 text-white flex items-center justify-between gap-2 px-3 py-2 text-xs w-full">
+                                  <span className="font-extrabold">Desglose de Liquidación</span>
+                                  <span className="bg-emerald-500 text-slate-950 font-black px-2 py-0.5 rounded-full">
+                                    {formatearMonedaUSD(liquidacion.totalNominaTurno)}
                                   </span>
                                 </div>
 
                                 {turno.esProduccionInterna ? (
-                                  <p className="p-3 text-xs font-bold text-purple-900 bg-purple-50">
+                                  <p className="p-2.5 text-xs font-bold text-purple-900 bg-purple-50">
                                     Producción Interna / Supervisor: genera $0.00 en nómina.
                                   </p>
                                 ) : (
-                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 w-full p-3 bg-emerald-50/30">
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 w-full p-2.5 bg-emerald-50/30">
                                     {liquidacion.pagosPersonal.map((pago, idx) => (
                                       <div
                                         key={`${pago.nombre}-${idx}`}
-                                        className="w-full min-w-0 flex items-center justify-between p-3 rounded-xl border border-slate-200 bg-white shadow-xs gap-2"
+                                        className="w-full min-w-0 flex items-center justify-between p-2.5 rounded-xl border border-slate-200 bg-white gap-2"
                                       >
                                         <div className="min-w-0">
-                                          <span className="font-black text-slate-900 text-sm block">
+                                          <span className="font-black text-slate-900 text-xs sm:text-sm block">
                                             {pago.nombre}{' '}
-                                            <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">
-                                              {pago.rol}
+                                            <span className="text-[10px] font-bold text-slate-500">
+                                              ({pago.puesto})
                                             </span>
                                           </span>
-                                          <span className="text-[11px] text-slate-500 block mt-0.5">
+                                          <span className="text-[11px] text-slate-500 block">
                                             {pago.detalleBase}
                                           </span>
                                         </div>
-                                        <span className="text-base font-black text-emerald-700 shrink-0">
+                                        <span className="text-sm font-black text-emerald-700 shrink-0">
                                           {formatearMonedaUSD(pago.montoPagar)}
                                         </span>
                                       </div>
@@ -1555,16 +1666,15 @@ const PanelSupervisor = ({ claveSupervisor, turnosRespaldoLocal = [] }) => {
                                 )}
                               </div>
                             ) : (
-                              <p className="text-xs font-semibold text-amber-900 bg-amber-50 border border-amber-200 rounded-xl p-3">
-                                Turno pendiente de conteo oficial. Cargue los datos en la Pestaña 1
-                                (&quot;Control de Armaduras Sin Anillar&quot;).
+                              <p className="text-xs font-semibold text-amber-900 bg-amber-50 border border-amber-200 rounded-xl p-2.5">
+                                Pendiente de conteo oficial. Cárguelo en la Pestaña 1 (&quot;Sin
+                                Anillar&quot;).
                               </p>
                             )}
 
                             {turno.observacionesSupervisor && (
-                              <p className="text-xs text-slate-600 bg-slate-50 p-2.5 rounded-xl border border-slate-200">
-                                <strong>Observaciones del Supervisor:</strong>{' '}
-                                {turno.observacionesSupervisor}
+                              <p className="text-xs text-slate-600 bg-slate-50 p-2 rounded-xl border border-slate-200">
+                                <strong>Obs.:</strong> {turno.observacionesSupervisor}
                               </p>
                             )}
                           </div>
@@ -1885,10 +1995,9 @@ const PanelSupervisor = ({ claveSupervisor, turnosRespaldoLocal = [] }) => {
 
       {/* =====================================================================
           PESTAÑA 3: RESUMEN POR TRABAJADOR (NÓMINA ACUMULADA A TRANSFERIR)
-          (SOLO REPORTE CON FILTRO DE PERÍODO, TOTAL NÓMINA Y EXPORTACIÓN CSV)
          ===================================================================== */}
       {pestanaActiva === 'resumen_nomina' && (
-        <div className="space-y-5">
+        <div className="space-y-3 sm:space-y-5">
           {renderizarBarraFiltros(false)}
 
           <ResumenTotalesFiltro
