@@ -572,6 +572,7 @@ const Aplicacion = () => {
         {modoSupervisor ? (
           <PanelSupervisor
             claveSupervisor={claveSupervisorActiva}
+            turnoActivo={turnoEnProgreso ? turnoActual : null}
             turnosRespaldoLocal={listaRespaldoParaSupervisor}
           />
         ) : (

@@ -50,6 +50,16 @@ export const obtenerHoraAutomatica = () => {
 export const obtenerFechaHoyISO = () => obtenerFechaLocalISO(new Date());
 
 /**
+ * Determina el turno por defecto según la hora local del dispositivo (formato 24h):
+ * - Desde las 13:00 (1:00 p. m.) hasta las 23:59 (11:59 p. m.): 'Segundo Turno'
+ * - Desde las 00:00 (12:00 a. m.) hasta las 12:59 (12:59 p. m.): 'Primer Turno'
+ */
+export const obtenerTurnoPorDefectoSegunHora = () => {
+  const horaActual = new Date().getHours();
+  return horaActual >= 13 ? 'Segundo Turno' : 'Primer Turno';
+};
+
+/**
  * Componente modular Mobile-First para la operación simplificada en planta (sin lotes parciales):
  * - SIN TURNO ACTIVO: Muestra únicamente la tarjeta "Apertura de Turno y Personal"
  *   para registrar el tipo de turno y quién asistió a los 3 puestos (Máquina, Anillador, Estabilizador).
@@ -71,7 +81,7 @@ const FormularioRegistro = ({
   const enModoConsulta = turnoIniciado && !esDispositivoAutorizado;
 
   // Estados del formulario de apertura de turno
-  const [tipoTurno, setTipoTurno] = useState('Primer Turno');
+  const [tipoTurno, setTipoTurno] = useState(() => obtenerTurnoPorDefectoSegunHora());
   const [trabajadorMaquina, setTrabajadorMaquina] = useState('');
   const [trabajadorAnillador, setTrabajadorAnillador] = useState('');
   const [trabajadorEstabilizador, setTrabajadorEstabilizador] = useState('');
@@ -85,7 +95,7 @@ const FormularioRegistro = ({
     if (turno && turno.estado === 'En Progreso') {
       const { puestoMaquina, puestoAnillador, puestoEstabilizador } =
         obtenerPuestosNormalizadosTurno(turno);
-      setTipoTurno(turno.tipoTurno || 'Primer Turno');
+      setTipoTurno(turno.tipoTurno || obtenerTurnoPorDefectoSegunHora());
       setTrabajadorMaquina(
         puestoMaquina.asistio && puestoMaquina.trabajador ? puestoMaquina.trabajador : ''
       );
@@ -99,7 +109,7 @@ const FormularioRegistro = ({
       );
       setEsProduccionInterna(Boolean(turno.esProduccionInterna));
     } else {
-      setTipoTurno('Primer Turno');
+      setTipoTurno(obtenerTurnoPorDefectoSegunHora());
       setTrabajadorMaquina('');
       setTrabajadorAnillador('');
       setTrabajadorEstabilizador('');
@@ -111,7 +121,8 @@ const FormularioRegistro = ({
     sincronizarCamposConTurno(turnoActual);
     setConfirmandoCierre(false);
     setErrorFormulario('');
-  }, [turnoActual?._id, turnoActual?.estado, sincronizarCamposConTurno, turnoActual]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [turnoActual?._id, turnoActual?.estado, sincronizarCamposConTurno]);
 
   const trabajadoresPresentesLista = [
     trabajadorMaquina,
@@ -282,6 +293,10 @@ const FormularioRegistro = ({
                   );
                 })}
               </div>
+              <p className="text-[11px] sm:text-xs text-slate-500 font-medium mt-1.5">
+                Seleccionado automáticamente según la hora actual (puede ajustarlo manualmente si
+                es necesario)
+              </p>
             </div>
 
             {/* 1. Puesto Máquina (Encargado) */}

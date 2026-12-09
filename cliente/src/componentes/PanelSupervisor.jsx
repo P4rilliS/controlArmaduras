@@ -32,8 +32,28 @@ import {
   obtenerDejadasSinAnillarTurno,
   esTurnoAuditado
 } from '../utilidades/exportarExcel';
-import { obtenerFechaHoyISO } from './FormularioRegistro';
+import {
+  obtenerFechaHoyISO,
+  obtenerTurnoPorDefectoSegunHora
+} from './FormularioRegistro';
 import ResumenTotalesFiltro from './ResumenTotalesFiltro';
+
+/**
+ * Detecta inteligentemente el turno actual por defecto para el formulario de Control Sin Anillar:
+ * 1. Si existe un turno actualmente abierto (`estado === 'En Progreso'`), retorna su `tipoTurno`.
+ * 2. Si no hay turno abierto, evalúa la hora local (>= 13h -> 'Segundo Turno', < 13h -> 'Primer Turno').
+ */
+export const obtenerTurnoActual = (turnoEnProgreso) => {
+  if (
+    turnoEnProgreso &&
+    turnoEnProgreso.estado === 'En Progreso' &&
+    (turnoEnProgreso.tipoTurno === 'Primer Turno' ||
+      turnoEnProgreso.tipoTurno === 'Segundo Turno')
+  ) {
+    return turnoEnProgreso.tipoTurno;
+  }
+  return obtenerTurnoPorDefectoSegunHora();
+};
 
 /**
  * Calcula automáticamente el rango de fechas de la Semana de Corte vigente (Viernes a Jueves).
@@ -72,7 +92,11 @@ const formatearFechaCortaMovil = (fechaStr) => {
  * 2. "Historial de Turnos y Conteo Oficial de Supervisión" -> SOLO REPORTE.
  * 3. "Resumen por Trabajador (Nómina Acumulada a Transferir)" -> SOLO REPORTE.
  */
-const PanelSupervisor = ({ claveSupervisor, turnosRespaldoLocal = [] }) => {
+const PanelSupervisor = ({
+  claveSupervisor,
+  turnoActivo = null,
+  turnosRespaldoLocal = []
+}) => {
   // Pestaña activa (por defecto Pestaña 1)
   const [pestanaActiva, setPestanaActiva] = useState('control_sin_anillar');
 
@@ -96,7 +120,9 @@ const PanelSupervisor = ({ claveSupervisor, turnosRespaldoLocal = [] }) => {
   // =========================================================================
   const [turnoControlId, setTurnoControlId] = useState('');
   const [fechaControlSeleccionada, setFechaControlSeleccionada] = useState('');
-  const [tipoTurnoControlSeleccionado, setTipoTurnoControlSeleccionado] = useState('Primer Turno');
+  const [tipoTurnoControlSeleccionado, setTipoTurnoControlSeleccionado] = useState(() =>
+    obtenerTurnoActual(turnoActivo)
+  );
   const [recibidasSinAnillar, setRecibidasSinAnillar] = useState('0');
   const [producidasMaquinaControl, setProducidasMaquinaControl] = useState('0');
   const [dejadasSinAnillar, setDejadasSinAnillar] = useState('0');
@@ -106,6 +132,10 @@ const PanelSupervisor = ({ claveSupervisor, turnosRespaldoLocal = [] }) => {
   const [guardandoControl, setGuardandoControl] = useState(false);
   const [mensajeControl, setMensajeControl] = useState('');
   const [errorControl, setErrorControl] = useState('');
+
+  // Controla si el supervisor seleccionó manualmente otro registro/turno para evitar pisar su edición en curso
+  const editandoRegistroManualRef = useRef(false);
+  const ultimoTurnoActivoSincronizadoRef = useRef('');
 
   // Referencia mutable para el respaldo local (evita recrear callbacks en el polling)
   const respaldoLocalRef = useRef(turnosRespaldoLocal);
@@ -308,8 +338,19 @@ const PanelSupervisor = ({ claveSupervisor, turnosRespaldoLocal = [] }) => {
     [turnosOrdenados]
   );
 
+  // Turno actualmente "En Progreso" (detectado desde backend o prop turnoActivo)
+  const turnoEnProgresoActual = useMemo(() => {
+    const activoEnLista = turnosOrdenados.find((t) => t.estado === 'En Progreso');
+    if (activoEnLista) return activoEnLista;
+    if (turnoActivo && turnoActivo.estado === 'En Progreso') return turnoActivo;
+    return null;
+  }, [turnosOrdenados, turnoActivo]);
+
   const seleccionarTurnoParaControl = useCallback(
-    (idNuevo, lista = turnosOrdenados) => {
+    (idNuevo, lista = turnosOrdenados, esSeleccionManual = false) => {
+      if (esSeleccionManual) {
+        editandoRegistroManualRef.current = true;
+      }
       setTurnoControlId(idNuevo);
       setMensajeControl('');
       setErrorControl('');
@@ -320,7 +361,9 @@ const PanelSupervisor = ({ claveSupervisor, turnosRespaldoLocal = [] }) => {
 
       if (turnoEncontrado) {
         setFechaControlSeleccionada(obtenerFechaLocalISO(turnoEncontrado.fecha));
-        setTipoTurnoControlSeleccionado(turnoEncontrado.tipoTurno || 'Primer Turno');
+        setTipoTurnoControlSeleccionado(
+          turnoEncontrado.tipoTurno || obtenerTurnoActual(turnoEnProgresoActual)
+        );
       }
 
       if (
@@ -352,11 +395,12 @@ const PanelSupervisor = ({ claveSupervisor, turnosRespaldoLocal = [] }) => {
         setObservacionControl('');
       }
     },
-    [calcularSugerenciasControl, turnosOrdenados]
+    [calcularSugerenciasControl, turnosOrdenados, turnoEnProgresoActual]
   );
 
-  // Manejar cambio en selector de Fecha (Fila 1)
+  // Manejar cambio manual en selector de Fecha (Fila 1)
   const manejarCambioFechaControl = (nuevaFechaISO) => {
+    editandoRegistroManualRef.current = true;
     setFechaControlSeleccionada(nuevaFechaISO);
     const coincidenciaExacta = turnosOrdenados.find(
       (t) =>
@@ -368,15 +412,16 @@ const PanelSupervisor = ({ claveSupervisor, turnosRespaldoLocal = [] }) => {
       turnosOrdenados.find((t) => obtenerFechaLocalISO(t.fecha) === nuevaFechaISO);
 
     if (cualquieraEnFecha) {
-      seleccionarTurnoParaControl(cualquieraEnFecha._id, turnosOrdenados);
+      seleccionarTurnoParaControl(cualquieraEnFecha._id, turnosOrdenados, true);
     } else {
       setTurnoControlId('');
       setErrorControl('No existe un turno registrado para la fecha seleccionada.');
     }
   };
 
-  // Manejar cambio en selector de Turno (Fila 1)
+  // Manejar cambio manual en selector de Turno (Fila 1) — siempre habilitado para conteos atrasados
   const manejarCambioTipoTurnoControl = (nuevoTipo) => {
+    editandoRegistroManualRef.current = true;
     setTipoTurnoControlSeleccionado(nuevoTipo);
     const coincidencia = turnosOrdenados.find(
       (t) =>
@@ -384,7 +429,7 @@ const PanelSupervisor = ({ claveSupervisor, turnosRespaldoLocal = [] }) => {
         t.tipoTurno === nuevoTipo
     );
     if (coincidencia) {
-      seleccionarTurnoParaControl(coincidencia._id, turnosOrdenados);
+      seleccionarTurnoParaControl(coincidencia._id, turnosOrdenados, true);
     } else {
       setTurnoControlId('');
       setMensajeControl('');
@@ -396,14 +441,57 @@ const PanelSupervisor = ({ claveSupervisor, turnosRespaldoLocal = [] }) => {
     }
   };
 
-  // Seleccionar automáticamente el primer turno pendiente (o el más reciente) al cargar por primera vez
+  // Sincronización inteligente por defecto con el turno actual (abierto en progreso o según hora local)
+  // Respeta intacta cualquier selección manual o edición de un registro antiguo en curso
   useEffect(() => {
-    if (!turnoControlId && !fechaControlSeleccionada && turnosOrdenados.length > 0) {
-      const primerPendiente = turnosOrdenados.find((t) => !esTurnoAuditado(t));
-      const objetivo = primerPendiente || turnosOrdenados[0];
-      seleccionarTurnoParaControl(objetivo._id, turnosOrdenados);
+    if (editandoRegistroManualRef.current) return;
+
+    const turnoPorDefecto = obtenerTurnoActual(turnoEnProgresoActual);
+
+    // 1. Si aparece o cambia el turno activo "En Progreso" desde el backend, sincronizar automáticamente
+    if (
+      turnoEnProgresoActual &&
+      turnoEnProgresoActual._id &&
+      ultimoTurnoActivoSincronizadoRef.current !== String(turnoEnProgresoActual._id)
+    ) {
+      ultimoTurnoActivoSincronizadoRef.current = String(turnoEnProgresoActual._id);
+      const existeEnLista = turnosOrdenados.some(
+        (t) => String(t._id) === String(turnoEnProgresoActual._id)
+      );
+      if (existeEnLista) {
+        seleccionarTurnoParaControl(turnoEnProgresoActual._id, turnosOrdenados, false);
+        return;
+      }
+      setTipoTurnoControlSeleccionado(turnoPorDefecto);
     }
-  }, [turnoControlId, fechaControlSeleccionada, turnosOrdenados, seleccionarTurnoParaControl]);
+
+    // 2. Carga inicial cuando aún no hay turno seleccionado en el formulario
+    if (!turnoControlId && !fechaControlSeleccionada) {
+      setTipoTurnoControlSeleccionado(turnoPorDefecto);
+
+      if (turnosOrdenados.length > 0) {
+        const hoyISO = obtenerFechaHoyISO();
+        const objetivo =
+          turnoEnProgresoActual ||
+          turnosOrdenados.find(
+            (t) => obtenerFechaLocalISO(t.fecha) === hoyISO && t.tipoTurno === turnoPorDefecto
+          ) ||
+          turnosOrdenados.find((t) => !esTurnoAuditado(t) && t.tipoTurno === turnoPorDefecto) ||
+          turnosOrdenados.find((t) => !esTurnoAuditado(t)) ||
+          turnosOrdenados[0];
+
+        if (objetivo && objetivo._id) {
+          seleccionarTurnoParaControl(objetivo._id, turnosOrdenados, false);
+        }
+      }
+    }
+  }, [
+    turnoEnProgresoActual,
+    turnoControlId,
+    fechaControlSeleccionada,
+    turnosOrdenados,
+    seleccionarTurnoParaControl
+  ]);
 
   // Valores numéricos en vivo
   const recibidasNumVivo = Math.max(0, Math.round(Number(recibidasSinAnillar) || 0));
@@ -481,60 +569,105 @@ const PanelSupervisor = ({ claveSupervisor, turnosRespaldoLocal = [] }) => {
       observacion: observacionControl.trim()
     };
 
-    try {
-      const respuesta = await guardarControlSinAnillar(
-        turnoControlId,
-        payloadControl,
-        claveSupervisor
-      );
-      if (respuesta?.turno) {
-        setTodosLosTurnos((prev) =>
-          prev.map((t) => (String(t._id) === String(turnoControlId) ? respuesta.turno : t))
+      // Al guardar, limpiar el formulario y sincronizar con obtenerTurnoActual(activoActualizado)
+      const restablecerTrasGuardar = (listaBase, mensajeExito) => {
+        editandoRegistroManualRef.current = false;
+        const listaOrdenada = [...listaBase].sort(
+          (a, b) =>
+            new Date(b.fechaApertura || b.fecha || b.createdAt || 0) -
+            new Date(a.fechaApertura || a.fecha || a.createdAt || 0)
         );
-      }
-      setMensajeControl(
-        `Conteo guardado y nómina liquidada (${formatearFechaCortaMovil(
-          turnoSeleccionadoControl.fecha
-        )} · ${turnoSeleccionadoControl.tipoTurno}).`
-      );
-    } catch (error) {
-      if (
-        error.message.includes('Failed to fetch') ||
-        error.message.includes('NetworkError') ||
-        String(turnoControlId).startsWith('local-')
-      ) {
-        const actualizadoLocal = {
-          ...turnoSeleccionadoControl,
-          recibidasSinAnillar: recibidasNumVivo,
-          dejadasSinAnillar: dejadasNumVivo,
-          contadorMaquina: producidasNumVivo,
-          armadurasProcesadas: realizadasOficialesNum,
-          totalEstabilizadas: realizadasOficialesNum,
-          observacionesSupervisor: observacionControl.trim(),
-          auditadoPorSupervisor: true,
-          fechaAuditoriaSupervisor: new Date().toISOString(),
-          controlSinAnillar: {
-            recibidasSinAnillar: recibidasNumVivo,
-            producidasMaquina: producidasNumVivo,
-            dejadasSinAnillar: dejadasNumVivo,
-            anilladasReales: realizadasOficialesNum,
-            observacion: observacionControl.trim(),
-            registrado: true,
-            actualizadoEn: new Date().toISOString()
-          }
-        };
-        actualizadoLocal.liquidacion = calcularLiquidacionTurnoCliente(actualizadoLocal);
+        const activoActualizado =
+          listaOrdenada.find((t) => t.estado === 'En Progreso') || turnoEnProgresoActual;
+        const turnoPorDefecto = obtenerTurnoActual(activoActualizado);
+        const hoyISO = obtenerFechaHoyISO();
 
-        setTodosLosTurnos((prev) =>
-          prev.map((t) => (String(t._id) === String(turnoControlId) ? actualizadoLocal : t))
+        const siguienteTurnoObjetivo =
+          (activoActualizado &&
+            String(activoActualizado._id) !== String(turnoControlId) &&
+            activoActualizado) ||
+          listaOrdenada.find(
+            (t) =>
+              obtenerFechaLocalISO(t.fecha) === hoyISO &&
+              t.tipoTurno === turnoPorDefecto &&
+              !esTurnoAuditado(t)
+          ) ||
+          listaOrdenada.find((t) => !esTurnoAuditado(t) && t.tipoTurno === turnoPorDefecto) ||
+          activoActualizado;
+
+        if (siguienteTurnoObjetivo && siguienteTurnoObjetivo._id) {
+          seleccionarTurnoParaControl(siguienteTurnoObjetivo._id, listaOrdenada, false);
+        } else {
+          setAjusteManualRealizadas(false);
+          setObservacionControl('');
+          setTipoTurnoControlSeleccionado(turnoPorDefecto);
+        }
+
+        setMensajeControl(mensajeExito);
+      };
+
+      try {
+        const respuesta = await guardarControlSinAnillar(
+          turnoControlId,
+          payloadControl,
+          claveSupervisor
         );
-        setMensajeControl('Conteo guardado y liquidado en respaldo local.');
-      } else {
-        setErrorControl(error.message || 'No se pudo guardar el conteo oficial del turno.');
+        let listaActualizada = todosLosTurnos;
+        if (respuesta?.turno) {
+          listaActualizada = todosLosTurnos.map((t) =>
+            String(t._id) === String(turnoControlId) ? respuesta.turno : t
+          );
+          setTodosLosTurnos(listaActualizada);
+        }
+
+        restablecerTrasGuardar(
+          listaActualizada,
+          `Conteo guardado y nómina liquidada (${formatearFechaCortaMovil(
+            turnoSeleccionadoControl.fecha
+          )} · ${turnoSeleccionadoControl.tipoTurno}).`
+        );
+      } catch (error) {
+        if (
+          error.message.includes('Failed to fetch') ||
+          error.message.includes('NetworkError') ||
+          String(turnoControlId).startsWith('local-')
+        ) {
+          const actualizadoLocal = {
+            ...turnoSeleccionadoControl,
+            recibidasSinAnillar: recibidasNumVivo,
+            dejadasSinAnillar: dejadasNumVivo,
+            contadorMaquina: producidasNumVivo,
+            armadurasProcesadas: realizadasOficialesNum,
+            totalEstabilizadas: realizadasOficialesNum,
+            observacionesSupervisor: observacionControl.trim(),
+            auditadoPorSupervisor: true,
+            fechaAuditoriaSupervisor: new Date().toISOString(),
+            controlSinAnillar: {
+              recibidasSinAnillar: recibidasNumVivo,
+              producidasMaquina: producidasNumVivo,
+              dejadasSinAnillar: dejadasNumVivo,
+              anilladasReales: realizadasOficialesNum,
+              observacion: observacionControl.trim(),
+              registrado: true,
+              actualizadoEn: new Date().toISOString()
+            }
+          };
+          actualizadoLocal.liquidacion = calcularLiquidacionTurnoCliente(actualizadoLocal);
+
+          const listaActualizadaLocal = todosLosTurnos.map((t) =>
+            String(t._id) === String(turnoControlId) ? actualizadoLocal : t
+          );
+          setTodosLosTurnos(listaActualizadaLocal);
+          restablecerTrasGuardar(
+            listaActualizadaLocal,
+            'Conteo guardado y liquidado en respaldo local.'
+          );
+        } else {
+          setErrorControl(error.message || 'No se pudo guardar el conteo oficial del turno.');
+        }
+      } finally {
+        setGuardandoControl(false);
       }
-    } finally {
-      setGuardandoControl(false);
-    }
   };
 
   const toggleDetalleTurno = (idTurno) => {
@@ -1216,7 +1349,7 @@ const PanelSupervisor = ({ claveSupervisor, turnosRespaldoLocal = [] }) => {
                     <button
                       key={t._id}
                       type="button"
-                      onClick={() => seleccionarTurnoParaControl(t._id, turnosOrdenados)}
+                      onClick={() => seleccionarTurnoParaControl(t._id, turnosOrdenados, true)}
                       className={`text-left p-2.5 sm:p-3 rounded-xl border-2 transition cursor-pointer space-y-1 ${
                         seleccionado
                           ? 'bg-amber-50 border-amber-500 shadow-xs'
