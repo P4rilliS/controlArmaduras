@@ -5,7 +5,6 @@ import {
   ChevronDown,
   ChevronUp,
   CheckCircle2,
-  Clock,
   RefreshCw,
   DollarSign,
   Layers,
@@ -13,8 +12,7 @@ import {
   RotateCcw,
   AlertCircle,
   Users,
-  Calculator,
-  Pencil
+  Calculator
 } from 'lucide-react';
 import {
   obtenerDatosSupervisor,
@@ -1320,88 +1318,6 @@ const PanelSupervisor = ({
               )}
             </form>
           </section>
-
-          {/* Historial inferior de Pestaña 1: Tarjetas ultra-compactas de 2 líneas */}
-          {turnosOrdenados.length > 0 && (
-            <section className="bg-white rounded-2xl shadow-md border border-slate-200 overflow-hidden w-full">
-              <div className="bg-slate-800 text-white px-3 sm:px-6 py-2.5 sm:py-3.5 flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Clock className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-400 shrink-0" />
-                  <h4 className="font-extrabold text-xs sm:text-sm">
-                    Registros Recientes (Tocar para editar)
-                  </h4>
-                </div>
-                <span className="text-[11px] font-bold text-slate-300">
-                  {Math.min(turnosOrdenados.length, 12)} turnos
-                </span>
-              </div>
-
-              <div className="p-2.5 sm:p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 sm:gap-2.5 bg-slate-50/70">
-                {turnosOrdenados.slice(0, 12).map((t) => {
-                  const aud = esTurnoAuditado(t);
-                  const seleccionado = String(t._id) === String(turnoControlId);
-                  const rec = aud ? obtenerRecibidasSinAnillarTurno(t) : 0;
-                  const maq = aud ? Number(t.contadorMaquina) || 0 : 0;
-                  const dej = aud ? obtenerDejadasSinAnillarTurno(t) : 0;
-                  const real = aud ? obtenerArmadurasProcesadasTurno(t) : 0;
-
-                  return (
-                    <button
-                      key={t._id}
-                      type="button"
-                      onClick={() => seleccionarTurnoParaControl(t._id, turnosOrdenados, true)}
-                      className={`text-left p-2.5 sm:p-3 rounded-xl border-2 transition cursor-pointer space-y-1 ${
-                        seleccionado
-                          ? 'bg-amber-50 border-amber-500 shadow-xs'
-                          : 'bg-white border-slate-200 hover:border-slate-300'
-                      }`}
-                    >
-                      {/* Línea 1: Fecha + Turno + Total Realizadas en badge verde */}
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <span className="font-black text-xs text-slate-900 truncate">
-                            <span className="sm:hidden">{formatearFechaCortaMovil(t.fecha)}</span>
-                            <span className="hidden sm:inline">
-                              {formatearFechaLegible(t.fecha)}
-                            </span>
-                          </span>
-                          <span
-                            className={`text-[10px] font-extrabold px-1.5 py-0.5 rounded shrink-0 ${
-                              t.tipoTurno === 'Primer Turno'
-                                ? 'bg-amber-100 text-amber-900'
-                                : 'bg-sky-100 text-sky-900'
-                            }`}
-                          >
-                            {t.tipoTurno === 'Primer Turno' ? '1° Turno' : '2° Turno'}
-                          </span>
-                        </div>
-
-                        <span
-                          className={`text-[11px] font-black px-2 py-0.5 rounded-full shrink-0 ${
-                            aud
-                              ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
-                              : 'bg-amber-100 text-amber-900 border border-amber-300'
-                          }`}
-                        >
-                          {aud ? `${real} uds.` : 'Pendiente'}
-                        </span>
-                      </div>
-
-                      {/* Línea 2: Rec: X | Máq: Y | Dej: Z + icono discreto de editar */}
-                      <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600 font-semibold">
-                        <span className="truncate">
-                          Rec: <strong className="text-slate-800">{aud ? rec : '--'}</strong> | Máq:{' '}
-                          <strong className="text-slate-900">{aud ? maq : '--'}</strong> | Dej:{' '}
-                          <strong className="text-amber-700">{aud ? dej : '--'}</strong>
-                        </span>
-                        <Pencil className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            </section>
-          )}
         </div>
       )}
 
