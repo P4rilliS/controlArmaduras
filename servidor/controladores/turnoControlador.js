@@ -264,8 +264,26 @@ const normalizarObjetoTurnoRespuesta = (objetoTurno) => {
 
   const cantProcesadas = Turno.obtenerArmadurasProcesadasOficiales(objetoTurno);
   const cantMaquina = Math.max(0, Number(objetoTurno.contadorMaquina) || 0);
+  const cantRecibidas = Math.max(
+    0,
+    Number(
+      objetoTurno.recibidasSinAnillar !== undefined && objetoTurno.recibidasSinAnillar !== null
+        ? objetoTurno.recibidasSinAnillar
+        : objetoTurno.controlSinAnillar?.recibidasSinAnillar
+    ) || 0
+  );
+  const cantDejadas = Math.max(
+    0,
+    Number(
+      objetoTurno.dejadasSinAnillar !== undefined && objetoTurno.dejadasSinAnillar !== null
+        ? objetoTurno.dejadasSinAnillar
+        : objetoTurno.controlSinAnillar?.dejadasSinAnillar
+    ) || 0
+  );
   const auditado = Turno.estaAuditadoPorSupervisor(objetoTurno);
 
+  objetoTurno.recibidasSinAnillar = cantRecibidas;
+  objetoTurno.dejadasSinAnillar = cantDejadas;
   objetoTurno.contadorMaquina = cantMaquina;
   objetoTurno.armadurasProcesadas = cantProcesadas;
   objetoTurno.totalEstabilizadas = cantProcesadas;
@@ -741,15 +759,23 @@ const autenticarSupervisor = (req, res) => {
 
 /**
  * Endpoint centralizado de Auditoría y Conteo Oficial del Supervisor (protegido con x-clave-supervisor).
- * Recibe `{ contadorMaquina, armadurasProcesadas, observacionesSupervisor }`, marca `auditadoPorSupervisor: true`,
- * dispara el hook `save()` para recalcular diferencia y toda la liquidación del personal presente,
- * y devuelve el turno actualizado.
+ * Recibe `{ recibidasSinAnillar, dejadasSinAnillar, contadorMaquina, armadurasProcesadas, observacionesSupervisor }`,
+ * marca `auditadoPorSupervisor: true`, dispara el hook `save()` para recalcular automáticamente
+ * la liquidación de pagos del personal presente y devuelve el turno actualizado.
  * PUT /api/turnos/:id/auditar-produccion
  */
 const auditarProduccionTurno = async (req, res) => {
   try {
     const { id } = req.params;
-    const { contadorMaquina, armadurasProcesadas, observacionesSupervisor } = req.body;
+    const {
+      recibidasSinAnillar,
+      dejadasSinAnillar,
+      contadorMaquina,
+      producidasMaquina,
+      armadurasProcesadas,
+      observacionesSupervisor,
+      observacion
+    } = req.body;
 
     if (!mongoose.Types.ObjectId.isValid(id)) {
       return res.status(400).json({
@@ -758,13 +784,16 @@ const auditarProduccionTurno = async (req, res) => {
       });
     }
 
-    const maquinaNum = Number(contadorMaquina);
-    const procesadasNum = Number(armadurasProcesadas);
+    const valorMaquinaRaw =
+      contadorMaquina !== undefined ? contadorMaquina : producidasMaquina;
+    const maquinaNum = Number(valorMaquinaRaw);
+    const recibidasNum = Math.max(0, Math.round(Number(recibidasSinAnillar) || 0));
+    const dejadasNum = Math.max(0, Math.round(Number(dejadasSinAnillar) || 0));
 
     if (
-      contadorMaquina === undefined ||
-      contadorMaquina === null ||
-      contadorMaquina === '' ||
+      valorMaquinaRaw === undefined ||
+      valorMaquinaRaw === null ||
+      valorMaquinaRaw === '' ||
       !Number.isFinite(maquinaNum) ||
       maquinaNum < 0
     ) {
@@ -774,13 +803,15 @@ const auditarProduccionTurno = async (req, res) => {
       });
     }
 
-    if (
-      armadurasProcesadas === undefined ||
-      armadurasProcesadas === null ||
-      armadurasProcesadas === '' ||
-      !Number.isFinite(procesadasNum) ||
-      procesadasNum < 0
-    ) {
+    const procesadasCalculadas = Math.max(0, recibidasNum + Math.round(maquinaNum) - dejadasNum);
+    const procesadasFinalRaw =
+      armadurasProcesadas !== undefined &&
+      armadurasProcesadas !== null &&
+      armadurasProcesadas !== ''
+        ? Number(armadurasProcesadas)
+        : procesadasCalculadas;
+
+    if (!Number.isFinite(procesadasFinalRaw) || procesadasFinalRaw < 0) {
       return res.status(400).json({
         exito: false,
         mensaje:
@@ -796,16 +827,36 @@ const auditarProduccionTurno = async (req, res) => {
       });
     }
 
-    turno.contadorMaquina = Math.round(maquinaNum);
-    turno.armadurasProcesadas = Math.round(procesadasNum);
-    turno.totalEstabilizadas = Math.round(procesadasNum);
-    turno.auditadoPorSupervisor = true;
-    turno.fechaAuditoriaSupervisor = new Date();
-    if (observacionesSupervisor !== undefined) {
-      turno.observacionesSupervisor = String(observacionesSupervisor || '').trim();
-    }
+    const obsFinal =
+      observacionesSupervisor !== undefined
+        ? String(observacionesSupervisor || '').trim()
+        : observacion !== undefined
+        ? String(observacion || '').trim()
+        : turno.observacionesSupervisor || '';
 
-    // Dispara pre('save') para recalcular automáticamente diferencia y liquidación de nómina
+    const cantMaquinaFinal = Math.round(maquinaNum);
+    const cantProcesadasFinal = Math.round(procesadasFinalRaw);
+    const ahora = new Date();
+
+    turno.recibidasSinAnillar = recibidasNum;
+    turno.dejadasSinAnillar = dejadasNum;
+    turno.contadorMaquina = cantMaquinaFinal;
+    turno.armadurasProcesadas = cantProcesadasFinal;
+    turno.totalEstabilizadas = cantProcesadasFinal;
+    turno.observacionesSupervisor = obsFinal;
+    turno.auditadoPorSupervisor = true;
+    turno.fechaAuditoriaSupervisor = ahora;
+    turno.controlSinAnillar = {
+      recibidasSinAnillar: recibidasNum,
+      producidasMaquina: cantMaquinaFinal,
+      dejadasSinAnillar: dejadasNum,
+      anilladasReales: cantProcesadasFinal,
+      observacion: obsFinal,
+      registrado: true,
+      actualizadoEn: ahora
+    };
+
+    // Dispara pre('save') para recalcular automáticamente la liquidación de nómina
     await turno.save();
 
     const turnoRespuesta = normalizarObjetoTurnoRespuesta(
@@ -969,7 +1020,9 @@ const obtenerEstadisticasEHistorial = async (req, res) => {
 
 /**
  * Registra o actualiza con flexibilidad total el "Control de Armaduras Sin Anillar"
- * para un turno específico (sin bloqueos en cascada).
+ * desde la Pestaña 1 del Panel de Supervisión, sincronizando automáticamente el documento `Turno`
+ * (`recibidasSinAnillar`, `dejadasSinAnillar`, `contadorMaquina`, `armadurasProcesadas`,
+ * `auditadoPorSupervisor: true`) y disparando el recálculo inmediato de la nómina.
  * PUT /api/turnos/supervisor/:id/control-sin-anillar
  */
 const actualizarControlSinAnillar = async (req, res) => {
@@ -978,7 +1031,10 @@ const actualizarControlSinAnillar = async (req, res) => {
     const {
       recibidasSinAnillar,
       producidasMaquina,
+      contadorMaquina,
       dejadasSinAnillar,
+      armadurasProcesadas,
+      observacionesSupervisor,
       observacion
     } = req.body;
 
@@ -998,20 +1054,48 @@ const actualizarControlSinAnillar = async (req, res) => {
     }
 
     const recibidasNum = Math.max(0, Math.round(Number(recibidasSinAnillar) || 0));
-    const producidasNum = Math.max(0, Math.round(Number(producidasMaquina) || 0));
+    const maquinaRaw =
+      contadorMaquina !== undefined ? contadorMaquina : producidasMaquina;
+    const producidasNum = Math.max(0, Math.round(Number(maquinaRaw) || 0));
     const dejadasNum = Math.max(0, Math.round(Number(dejadasSinAnillar) || 0));
-    const anilladasReales = recibidasNum + producidasNum - dejadasNum;
 
+    const anilladasFormula = Math.max(0, recibidasNum + producidasNum - dejadasNum);
+    const procesadasFinal =
+      armadurasProcesadas !== undefined &&
+      armadurasProcesadas !== null &&
+      armadurasProcesadas !== ''
+        ? Math.max(0, Math.round(Number(armadurasProcesadas) || 0))
+        : anilladasFormula;
+
+    const obsFinal =
+      observacionesSupervisor !== undefined
+        ? String(observacionesSupervisor || '').trim()
+        : observacion !== undefined
+        ? String(observacion || '').trim()
+        : '';
+
+    const ahora = new Date();
+
+    // Sincronización directa con el documento Turno para alimentar Pestañas 2 y 3
+    turno.recibidasSinAnillar = recibidasNum;
+    turno.dejadasSinAnillar = dejadasNum;
+    turno.contadorMaquina = producidasNum;
+    turno.armadurasProcesadas = procesadasFinal;
+    turno.totalEstabilizadas = procesadasFinal;
+    turno.observacionesSupervisor = obsFinal;
+    turno.auditadoPorSupervisor = true;
+    turno.fechaAuditoriaSupervisor = ahora;
     turno.controlSinAnillar = {
       recibidasSinAnillar: recibidasNum,
       producidasMaquina: producidasNum,
       dejadasSinAnillar: dejadasNum,
-      anilladasReales,
-      observacion: observacion ? String(observacion).trim() : '',
+      anilladasReales: procesadasFinal,
+      observacion: obsFinal,
       registrado: true,
-      actualizadoEn: new Date()
+      actualizadoEn: ahora
     };
 
+    // Dispara pre('save') recalculando inmediatamente la liquidación del personal presente
     await turno.save();
 
     const turnoRespuesta = normalizarObjetoTurnoRespuesta(
@@ -1021,7 +1105,8 @@ const actualizarControlSinAnillar = async (req, res) => {
 
     return res.status(200).json({
       exito: true,
-      mensaje: 'Control de armaduras sin anillar guardado correctamente.',
+      mensaje:
+        'Conteo sin anillar guardado, turno auditado y nómina recalculada correctamente.',
       turno: turnoRespuesta
     });
   } catch (error) {

@@ -118,6 +118,28 @@ export const obtenerArmadurasProcesadasTurno = (turno) => {
 };
 
 /**
+ * Obtiene el valor oficial de Armaduras Recibidas Sin Anillar del turno.
+ */
+export const obtenerRecibidasSinAnillarTurno = (turno) => {
+  if (!turno) return 0;
+  if (turno.recibidasSinAnillar !== undefined && turno.recibidasSinAnillar !== null) {
+    return Math.max(0, Number(turno.recibidasSinAnillar) || 0);
+  }
+  return Math.max(0, Number(turno.controlSinAnillar?.recibidasSinAnillar) || 0);
+};
+
+/**
+ * Obtiene el valor oficial de Armaduras Dejadas Sin Anillar del turno.
+ */
+export const obtenerDejadasSinAnillarTurno = (turno) => {
+  if (!turno) return 0;
+  if (turno.dejadasSinAnillar !== undefined && turno.dejadasSinAnillar !== null) {
+    return Math.max(0, Number(turno.dejadasSinAnillar) || 0);
+  }
+  return Math.max(0, Number(turno.controlSinAnillar?.dejadasSinAnillar) || 0);
+};
+
+/**
  * Determina si un turno ya cuenta con cifras oficiales cargadas/auditadas por el supervisor.
  */
 export const esTurnoAuditado = (turno) => {
@@ -394,10 +416,10 @@ export const exportarTurnosAExcelCSV = (turnos = [], etiquetaFiltro = 'resumen_s
     'Puesto Máquina (Encargado)',
     'Puesto Anillador',
     'Puesto Estabilizador',
-    'Producción Máquina (Auditada)',
-    'Armaduras Realizadas / Estabilizadas (Auditadas)',
-    'Diferencia / Merma (Máquina - Realizadas)',
-    'Rendimiento (%)',
+    'Recibidas Sin Anillar',
+    'Máquina',
+    'Dejadas Sin Anillar',
+    'Realizadas / Estabilizadas',
     'Costo Mano de Obra ($ USD)',
     'Desglose de Pagos por Trabajador',
     'Observaciones del Supervisor'
@@ -428,15 +450,10 @@ export const exportarTurnosAExcelCSV = (turnos = [], etiquetaFiltro = 'resumen_s
         ? puestoEstabilizador.trabajador
         : 'Falta / Sin asignar';
 
+    const cantRecibidas = auditado ? obtenerRecibidasSinAnillarTurno(turno) : 0;
     const cantMaquina = auditado ? Math.max(0, Number(turno.contadorMaquina) || 0) : 0;
+    const cantDejadas = auditado ? obtenerDejadasSinAnillarTurno(turno) : 0;
     const cantProcesadas = auditado ? obtenerArmadurasProcesadasTurno(turno) : 0;
-    const diferencia = auditado ? cantMaquina - cantProcesadas : 'Pendiente';
-    const rendimiento =
-      auditado && cantMaquina > 0
-        ? `${((cantProcesadas / cantMaquina) * 100).toFixed(1)}%`
-        : auditado
-        ? '0.0%'
-        : 'Pendiente';
 
     const liquidacion = auditado ? calcularLiquidacionTurnoCliente(turno) : null;
     const costoNomina = auditado
@@ -488,10 +505,10 @@ export const exportarTurnosAExcelCSV = (turnos = [], etiquetaFiltro = 'resumen_s
       textoMaquina,
       textoAnillador,
       textoEstabilizador,
+      auditado ? cantRecibidas : 'Pendiente',
       auditado ? cantMaquina : 'Pendiente',
+      auditado ? cantDejadas : 'Pendiente',
       auditado ? cantProcesadas : 'Pendiente',
-      diferencia,
-      rendimiento,
       costoNomina,
       desglosePagos,
       turno.observacionesSupervisor || ''

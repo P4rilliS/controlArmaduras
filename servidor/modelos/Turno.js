@@ -374,6 +374,16 @@ const TurnoEsquema = new mongoose.Schema(
     // =========================================================================
     // CONTEO OFICIAL AUDITADO POR EL SUPERVISOR (FUENTE ÚNICA DE VERDAD)
     // =========================================================================
+    recibidasSinAnillar: {
+      type: Number,
+      default: 0,
+      min: [0, 'Las armaduras recibidas sin anillar no pueden ser negativas']
+    },
+    dejadasSinAnillar: {
+      type: Number,
+      default: 0,
+      min: [0, 'Las armaduras dejadas sin anillar no pueden ser negativas']
+    },
     contadorMaquina: {
       type: Number,
       default: 0,
@@ -548,6 +558,22 @@ TurnoEsquema.pre('validate', function (next) {
  * 4. Recalcula `liquidacion` exclusivamente a partir de las cifras auditadas y la asistencia confirmada.
  */
 TurnoEsquema.pre('save', function (next) {
+  const cantRecibidas = Math.max(
+    0,
+    Math.round(
+      this.recibidasSinAnillar !== undefined && this.recibidasSinAnillar !== null
+        ? Number(this.recibidasSinAnillar) || 0
+        : Number(this.controlSinAnillar?.recibidasSinAnillar) || 0
+    )
+  );
+  const cantDejadas = Math.max(
+    0,
+    Math.round(
+      this.dejadasSinAnillar !== undefined && this.dejadasSinAnillar !== null
+        ? Number(this.dejadasSinAnillar) || 0
+        : Number(this.controlSinAnillar?.dejadasSinAnillar) || 0
+    )
+  );
   const cantMaquina = Math.max(0, Math.round(Number(this.contadorMaquina) || 0));
   const cantProcesadas = Math.max(
     0,
@@ -558,6 +584,8 @@ TurnoEsquema.pre('save', function (next) {
     )
   );
 
+  this.recibidasSinAnillar = cantRecibidas;
+  this.dejadasSinAnillar = cantDejadas;
   this.contadorMaquina = cantMaquina;
   this.armadurasProcesadas = cantProcesadas;
   this.totalEstabilizadas = cantProcesadas;
@@ -568,11 +596,22 @@ TurnoEsquema.pre('save', function (next) {
     this.diferencia = 0;
   }
 
-  if (this.controlSinAnillar && this.controlSinAnillar.registrado) {
-    const recibidas = Number(this.controlSinAnillar.recibidasSinAnillar) || 0;
-    const producidas = Number(this.controlSinAnillar.producidasMaquina) || 0;
-    const dejadas = Number(this.controlSinAnillar.dejadasSinAnillar) || 0;
-    this.controlSinAnillar.anilladasReales = recibidas + producidas - dejadas;
+  if (this.auditadoPorSupervisor || (this.controlSinAnillar && this.controlSinAnillar.registrado)) {
+    this.controlSinAnillar = {
+      recibidasSinAnillar: cantRecibidas,
+      producidasMaquina: cantMaquina,
+      dejadasSinAnillar: cantDejadas,
+      anilladasReales: cantProcesadas,
+      observacion:
+        this.observacionesSupervisor ||
+        (this.controlSinAnillar && this.controlSinAnillar.observacion) ||
+        '',
+      registrado: true,
+      actualizadoEn:
+        this.fechaAuditoriaSupervisor ||
+        (this.controlSinAnillar && this.controlSinAnillar.actualizadoEn) ||
+        new Date()
+    };
   }
 
   this.liquidacion = calcularLiquidacionDesdePuestos(this);

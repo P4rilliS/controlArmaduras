@@ -4,14 +4,16 @@ import {
   Users,
   Calculator,
   CheckCircle2,
-  AlertCircle
+  AlertCircle,
+  Download
 } from 'lucide-react';
 import {
   calcularLiquidacionTurnoCliente,
   formatearMonedaUSD,
   formatearFechaConDia,
   obtenerArmadurasProcesadasTurno,
-  esTurnoAuditado
+  esTurnoAuditado,
+  exportarTurnosAExcelCSV
 } from '../utilidades/exportarExcel';
 
 /**
@@ -171,22 +173,34 @@ const ResumenTotalesFiltro = ({
       </div>
 
       <div className="p-4 sm:p-6 space-y-6 bg-slate-50/60">
-        {/* 1. TARJETA EJECUTIVA PRINCIPAL: TOTAL A PAGAR NÓMINA ($ USD) */}
-        <div className="bg-slate-900 text-white p-5 sm:p-6 rounded-2xl shadow-md border-b-4 border-emerald-500 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        {/* 1. TARJETA EJECUTIVA PRINCIPAL: TOTAL A PAGAR NÓMINA ($ USD) + EXPORTAR A EXCEL */}
+        <div className="bg-slate-900 text-white p-5 sm:p-6 rounded-2xl shadow-md border-b-4 border-emerald-500 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
           <div className="space-y-1">
             <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-emerald-400">
               <DollarSign className="w-4 h-4 text-emerald-400 shrink-0" />
               <span>Total a Pagar Nómina ($ USD)</span>
             </div>
             <p className="text-xs sm:text-sm font-semibold text-slate-300">
-              Suma exacta de mano de obra liquidada en los turnos auditados del filtro activo
+              Suma exacta de mano de obra liquidada exclusivamente con los conteos oficiales de la
+              Pestaña 1
             </p>
           </div>
 
-          <div className="sm:text-right">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-3 sm:gap-4 lg:justify-end">
             <p className="text-3xl sm:text-4xl font-black text-emerald-400 tracking-tight">
               {formatearMonedaUSD(totalNominaUSD)}
             </p>
+
+            <button
+              type="button"
+              onClick={() =>
+                exportarTurnosAExcelCSV(turnosFiltrados, fechaInicio || 'nomina_consolidada')
+              }
+              className="min-h-[46px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-sm shadow-lg shadow-emerald-600/25 transition cursor-pointer shrink-0"
+            >
+              <Download className="w-4 h-4 shrink-0" />
+              <span>Exportar a Excel (CSV)</span>
+            </button>
           </div>
         </div>
 
