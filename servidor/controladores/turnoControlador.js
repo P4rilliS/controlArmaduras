@@ -26,8 +26,7 @@ const TARIFA_MAQUINA = Turno.TARIFA_MAQUINA || 0.35;
 const TARIFA_ESTABILIZADA = Turno.TARIFA_ESTABILIZADA || 0.30;
 
 /**
- * Obtiene una descripción legible de los trabajadores presentes en el turno
- * (útil cuando el operador de máquina no asistió y el turno lo abrió el anillador o estabilizador).
+ * Obtiene una descripción legible de los trabajadores presentes en el turno.
  */
 const obtenerDescripcionEquipoTurno = (turno) => {
   if (!turno) return 'Equipo en planta';
@@ -77,7 +76,7 @@ const verificarControlDispositivo = (turno, req) => {
     const responsable = obtenerDescripcionEquipoTurno(turno);
     return {
       autorizado: false,
-      mensaje: `Modo Consulta: Turno activo a cargo de ${responsable}. Los controles de registro están bloqueados en este dispositivo.`
+      mensaje: `Modo Consulta: Turno activo a cargo de ${responsable}. Los controles de gestión están bloqueados en este dispositivo.`
     };
   }
 
@@ -85,8 +84,7 @@ const verificarControlDispositivo = (turno, req) => {
 };
 
 /**
- * Calcula automáticamente la liquidación y nómina individual y total del turno
- * delegando en la regla estricta de puestos (`Turno.calcularLiquidacionDesdePuestos`).
+ * Calcula la liquidación oficial del turno delegando en la regla centralizada del modelo.
  */
 const calcularLiquidacionTurno = (datosTurno) => {
   return Turno.calcularLiquidacionDesdePuestos(datosTurno);
@@ -107,10 +105,6 @@ const formatearHoraServidor = (fecha = new Date()) => {
 /**
  * Normaliza y valida los 3 puestos operativos (`puestoMaquina`, `puestoAnillador`, `puestoEstabilizador`)
  * manteniendo compatibilidad total con llamadas que envíen `encargado` y `operadores`.
- * Reglas:
- * 1. Cada puesto con trabajador asignado debe pertenecer a `NOMINA_TRABAJADORES`.
- * 2. Debe existir AL MENOS UN trabajador presente (`asistio: true`) para abrir o actualizar el turno.
- * 3. Unicidad: una misma persona presente no puede ocupar dos puestos simultáneamente.
  */
 const normalizarYValidarPersonal = (entradaPrincipal, operadoresLegados) => {
   let payload = {};
@@ -213,22 +207,6 @@ const normalizarYValidarPersonal = (entradaPrincipal, operadoresLegados) => {
 };
 
 /**
- * Convierte una fecha (Date o cadena) a clave local YYYY-MM-DD sin desfase UTC.
- */
-const obtenerClaveFechaLocal = (fechaEntrada) => {
-  if (!fechaEntrada) return '';
-  if (typeof fechaEntrada === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(fechaEntrada.trim())) {
-    return fechaEntrada.trim();
-  }
-  const fechaObj = new Date(fechaEntrada);
-  if (Number.isNaN(fechaObj.getTime())) return '';
-  const anio = fechaObj.getFullYear();
-  const mes = String(fechaObj.getMonth() + 1).padStart(2, '0');
-  const dia = String(fechaObj.getDate()).padStart(2, '0');
-  return `${anio}-${mes}-${dia}`;
-};
-
-/**
  * Parsea una cadena de fecha YYYY-MM-DD al mediodía local para evitar cambios de día por zona horaria.
  */
 const parsearFechaSegura = (fecha) => {
@@ -241,10 +219,10 @@ const parsearFechaSegura = (fecha) => {
 };
 
 /**
- * Asegura que un objeto de turno contenga siempre los 3 puestos normalizados
- * incluso si proviene de un registro histórico legado en MongoDB.
+ * Normaliza los 3 puestos y los campos de conteo oficial en un objeto de turno
+ * (garantizando compatibilidad con registros históricos en MongoDB).
  */
-const asegurarPuestosEnObjetoTurno = (objetoTurno) => {
+const normalizarObjetoTurnoRespuesta = (objetoTurno) => {
   if (!objetoTurno) return objetoTurno;
   const opsLegados = Array.isArray(objetoTurno.operadores) ? objetoTurno.operadores : [];
 
@@ -284,6 +262,16 @@ const asegurarPuestosEnObjetoTurno = (objetoTurno) => {
     );
   }
 
+  const cantProcesadas = Turno.obtenerArmadurasProcesadasOficiales(objetoTurno);
+  const cantMaquina = Math.max(0, Number(objetoTurno.contadorMaquina) || 0);
+  const auditado = Turno.estaAuditadoPorSupervisor(objetoTurno);
+
+  objetoTurno.contadorMaquina = cantMaquina;
+  objetoTurno.armadurasProcesadas = cantProcesadas;
+  objetoTurno.totalEstabilizadas = cantProcesadas;
+  objetoTurno.auditadoPorSupervisor = auditado;
+  objetoTurno.diferencia = auditado ? cantMaquina - cantProcesadas : 0;
+
   return objetoTurno;
 };
 
@@ -295,7 +283,7 @@ const ocultarLiquidacionParaOperador = (docTurno) => {
   if (!docTurno) return null;
   const objeto = docTurno.toObject ? docTurno.toObject() : { ...docTurno };
   delete objeto.liquidacion;
-  return asegurarPuestosEnObjetoTurno(objeto);
+  return normalizarObjetoTurnoRespuesta(objeto);
 };
 
 /**
@@ -325,7 +313,7 @@ const obtenerTurnoActivo = async (req, res) => {
 
 /**
  * Inicia un nuevo turno en estado "En Progreso" aplicando bloqueo estricto de turno único
- * y registrando automáticamente la fecha y hora exacta de apertura.
+ * y registrando automáticamente la fecha, hora exacta de apertura y asistencia de los 3 puestos.
  * POST /api/turnos
  */
 const iniciarTurno = async (req, res) => {
@@ -397,10 +385,11 @@ const iniciarTurno = async (req, res) => {
       puestoEstabilizador: validacionPersonal.puestoEstabilizador,
       encargado: validacionPersonal.encargado,
       operadores: validacionPersonal.operadores,
-      registrosParciales: [],
-      totalEstabilizadas: 0,
       contadorMaquina: 0,
+      armadurasProcesadas: 0,
+      totalEstabilizadas: 0,
       diferencia: 0,
+      auditadoPorSupervisor: false,
       estado: 'En Progreso',
       tokenDispositivo: tokenMaestro
     });
@@ -523,157 +512,14 @@ const actualizarDatosTurno = async (req, res) => {
 };
 
 /**
- * Registra un nuevo lote parcial de armaduras estabilizadas durante el turno.
- * POST /api/turnos/:id/parciales
- */
-const agregarRegistroParcial = async (req, res) => {
-  try {
-    const { id } = req.params;
-    const { cantidad, hora, observacion } = req.body;
-
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-      return res.status(400).json({
-        exito: false,
-        mensaje: 'El identificador del turno no es válido.'
-      });
-    }
-
-    const turno = await Turno.findById(id);
-    if (!turno) {
-      return res.status(404).json({
-        exito: false,
-        mensaje: 'No se encontró el turno activo.'
-      });
-    }
-
-    if (turno.estado === 'Cerrado') {
-      return res.status(403).json({
-        exito: false,
-        mensaje: 'El turno está cerrado. No se permiten nuevos registros parciales.'
-      });
-    }
-
-    const permiso = verificarControlDispositivo(turno, req);
-    if (!permiso.autorizado) {
-      return res.status(403).json({
-        exito: false,
-        mensaje: permiso.mensaje
-      });
-    }
-
-    const cantidadNumerica = Number(cantidad);
-    if (!Number.isFinite(cantidadNumerica) || cantidadNumerica <= 0) {
-      return res.status(400).json({
-        exito: false,
-        mensaje: 'La cantidad de armaduras estabilizadas debe ser un número mayor a 0.'
-      });
-    }
-
-    // Asignar automáticamente la hora actual del servidor si no viene en la petición
-    const ahora = new Date();
-    const horaAutomatica = formatearHoraServidor(ahora);
-    const horaFinal = hora && String(hora).trim() ? String(hora).trim() : horaAutomatica;
-
-    turno.registrosParciales.push({
-      cantidad: Math.round(cantidadNumerica),
-      hora: horaFinal,
-      observacion: observacion ? String(observacion).trim() : ''
-    });
-
-    await turno.save();
-
-    return res.status(201).json({
-      exito: true,
-      mensaje: `Se registraron ${Math.round(cantidadNumerica)} armaduras estabilizadas a las ${horaFinal}.`,
-      turno: ocultarLiquidacionParaOperador(turno)
-    });
-  } catch (error) {
-    console.error('[Controlador Turno] Error al agregar registro parcial:', error);
-    return res.status(400).json({
-      exito: false,
-      mensaje: error.message || 'Error al registrar el lote parcial de armaduras.'
-    });
-  }
-};
-
-/**
- * Elimina un registro parcial en caso de error de digitación antes de cerrar el turno.
- * DELETE /api/turnos/:id/parciales/:parcialId
- */
-const eliminarRegistroParcial = async (req, res) => {
-  try {
-    const { id, parcialId } = req.params;
-
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-      return res.status(400).json({
-        exito: false,
-        mensaje: 'El identificador del turno no es válido.'
-      });
-    }
-
-    const turno = await Turno.findById(id);
-    if (!turno) {
-      return res.status(404).json({
-        exito: false,
-        mensaje: 'No se encontró el turno especificado.'
-      });
-    }
-
-    if (turno.estado === 'Cerrado') {
-      return res.status(403).json({
-        exito: false,
-        mensaje: 'El turno está cerrado y no puede modificarse.'
-      });
-    }
-
-    const permiso = verificarControlDispositivo(turno, req);
-    if (!permiso.autorizado) {
-      return res.status(403).json({
-        exito: false,
-        mensaje: permiso.mensaje
-      });
-    }
-
-    const cantidadAntes = turno.registrosParciales.length;
-    turno.registrosParciales = turno.registrosParciales.filter(
-      (registro) => String(registro._id) !== String(parcialId)
-    );
-
-    if (turno.registrosParciales.length === cantidadAntes) {
-      return res.status(404).json({
-        exito: false,
-        mensaje: 'No se encontró el registro parcial indicado.'
-      });
-    }
-
-    await turno.save();
-
-    return res.status(200).json({
-      exito: true,
-      mensaje: 'Registro parcial eliminado y acumulado actualizado.',
-      turno: ocultarLiquidacionParaOperador(turno)
-    });
-  } catch (error) {
-    console.error('[Controlador Turno] Error al eliminar registro parcial:', error);
-    return res.status(400).json({
-      exito: false,
-      mensaje: error.message || 'Error al eliminar el registro parcial.'
-    });
-  }
-};
-
-/**
- * Finaliza y cierra un turno existente ("Terminar Turno"):
- * - Registra automáticamente la fecha y hora exacta de cierre.
- * - Calcula automáticamente la sumatoria total de armaduras estabilizadas.
- * - Calcula la diferencia/merma frente al contador de máquina.
- * - Cambia el estado a "Cerrado" bloqueando futuras ediciones.
+ * Cierra un turno en planta de forma simplificada (sin exigir lotes parciales ni contador de máquina).
+ * El turno queda en estado "Cerrado" y "Pendiente de conteo" para que el Supervisor cargue
+ * los números oficiales de producción y liquide la nómina.
  * PUT /api/turnos/:id/cerrar
  */
 const cerrarTurno = async (req, res) => {
   try {
     const { id } = req.params;
-    const { contadorMaquina } = req.body;
 
     if (!mongoose.Types.ObjectId.isValid(id)) {
       return res.status(400).json({
@@ -705,45 +551,26 @@ const cerrarTurno = async (req, res) => {
       });
     }
 
-    const contadorNumerico = Number(contadorMaquina);
-    if (
-      contadorMaquina === undefined ||
-      contadorMaquina === null ||
-      contadorMaquina === '' ||
-      !Number.isFinite(contadorNumerico) ||
-      contadorNumerico < 0
-    ) {
-      return res.status(400).json({
-        exito: false,
-        mensaje: 'Debe ingresar una cantidad válida para el contador de máquina.'
-      });
-    }
-
-    // Registro automático de la fecha y hora exacta de cierre
     const ahora = new Date();
     const horaCierre = formatearHoraServidor(ahora);
-    const contadorFinal = Math.round(contadorNumerico);
 
-    // Calcular total de armaduras estabilizadas acumuladas en el turno
-    const sumaEstabilizadas = (turno.registrosParciales || []).reduce(
-      (acumulado, item) => acumulado + (Number(item.cantidad) || 0),
-      0
-    );
-
-    turno.contadorMaquina = contadorFinal;
-    turno.totalEstabilizadas = sumaEstabilizadas;
-    turno.diferencia = contadorFinal - sumaEstabilizadas;
     turno.fechaCierre = ahora;
     turno.horaCierre = horaCierre;
     turno.estado = 'Cerrado';
-    turno.liquidacion = calcularLiquidacionTurno(turno);
 
-    // El hook pre('save') valida y guarda el consolidado junto con la liquidación confidencial en MongoDB
+    // Si aún no fue auditado por el supervisor, las cifras permanecen en 0 ($0.00 en nómina)
+    if (!turno.auditadoPorSupervisor) {
+      turno.contadorMaquina = 0;
+      turno.armadurasProcesadas = 0;
+      turno.totalEstabilizadas = 0;
+      turno.diferencia = 0;
+    }
+
     await turno.save();
 
     return res.status(200).json({
       exito: true,
-      mensaje: `Turno cerrado exitosamente a las ${horaCierre}. Consolidado de producción guardado en la base de datos.`,
+      mensaje: `Turno cerrado exitosamente a las ${horaCierre}. Listo para auditoría y conteo oficial del supervisor.`,
       turno: ocultarLiquidacionParaOperador(turno)
     });
   } catch (error) {
@@ -761,7 +588,6 @@ const terminarTurno = cerrarTurno;
 /**
  * Mecanismo de Relevo / Emergencia (Sin Clave):
  * Transfiere el control del turno en progreso a un nuevo dispositivo actualizando tokenDispositivo.
- * El dispositivo anterior pasa automáticamente a Modo Consulta (Solo Lectura).
  * PUT /api/turnos/:id/reclamar-control
  */
 const reclamarControlTurno = async (req, res) => {
@@ -814,8 +640,8 @@ const reclamarControlTurno = async (req, res) => {
 };
 
 /**
- * Guarda y cierra en una sola operación un turno completo con sus parciales y contador de máquina.
- * Útil como respaldo cuando el turno se operó en memoria local y se consolida al terminar.
+ * Guarda y cierra en una sola operación un turno operado en respaldo local
+ * cuando el dispositivo recupera la conexión. Queda en estado "Cerrado" pendiente de auditoría.
  * POST /api/turnos/cerrar-completo
  */
 const guardarYCerrarTurnoDirecto = async (req, res) => {
@@ -830,9 +656,7 @@ const guardarYCerrarTurnoDirecto = async (req, res) => {
       puestoEstabilizador,
       encargado,
       operadores,
-      esProduccionInterna,
-      registrosParciales,
-      contadorMaquina
+      esProduccionInterna
     } = req.body;
 
     const validacionPersonal = normalizarYValidarPersonal({
@@ -850,48 +674,9 @@ const guardarYCerrarTurnoDirecto = async (req, res) => {
       });
     }
 
-    const contadorNumerico = Number(contadorMaquina);
-    if (
-      contadorMaquina === undefined ||
-      contadorMaquina === null ||
-      contadorMaquina === '' ||
-      !Number.isFinite(contadorNumerico) ||
-      contadorNumerico < 0
-    ) {
-      return res.status(400).json({
-        exito: false,
-        mensaje: 'Debe ingresar una cantidad válida para el contador de máquina.'
-      });
-    }
-
     const ahora = new Date();
     const horaPorDefecto = formatearHoraServidor(ahora);
-
-    const parcialesLimpios = Array.isArray(registrosParciales)
-      ? registrosParciales.map((p) => ({
-          cantidad: Math.round(Number(p.cantidad) || 0),
-          hora: p.hora && String(p.hora).trim() ? String(p.hora).trim() : horaPorDefecto,
-          observacion: p.observacion ? String(p.observacion).trim() : ''
-        }))
-      : [];
-
     const fechaAperturaFinal = fechaApertura ? new Date(fechaApertura) : parsearFechaSegura(fecha);
-    const contadorFinal = Math.round(contadorNumerico);
-    const sumaEstabilizadas = parcialesLimpios.reduce(
-      (acc, item) => acc + (Number(item.cantidad) || 0),
-      0
-    );
-
-    const liquidacionCalculada = calcularLiquidacionTurno({
-      esProduccionInterna: validacionPersonal.esProduccionInterna,
-      puestoMaquina: validacionPersonal.puestoMaquina,
-      puestoAnillador: validacionPersonal.puestoAnillador,
-      puestoEstabilizador: validacionPersonal.puestoEstabilizador,
-      encargado: validacionPersonal.encargado,
-      operadores: validacionPersonal.operadores,
-      contadorMaquina: contadorFinal,
-      totalEstabilizadas: sumaEstabilizadas
-    });
 
     const nuevoTurnoCerrado = new Turno({
       fecha: parsearFechaSegura(fecha),
@@ -909,9 +694,11 @@ const guardarYCerrarTurnoDirecto = async (req, res) => {
       puestoEstabilizador: validacionPersonal.puestoEstabilizador,
       encargado: validacionPersonal.encargado,
       operadores: validacionPersonal.operadores,
-      registrosParciales: parcialesLimpios,
-      contadorMaquina: contadorFinal,
-      liquidacion: liquidacionCalculada,
+      contadorMaquina: 0,
+      armadurasProcesadas: 0,
+      totalEstabilizadas: 0,
+      diferencia: 0,
+      auditadoPorSupervisor: false,
       estado: 'Cerrado'
     });
 
@@ -919,7 +706,7 @@ const guardarYCerrarTurnoDirecto = async (req, res) => {
 
     return res.status(201).json({
       exito: true,
-      mensaje: `Turno consolidado y cerrado exitosamente a las ${horaPorDefecto}.`,
+      mensaje: `Turno cerrado exitosamente a las ${horaPorDefecto}. Pendiente de conteo oficial del supervisor.`,
       turno: ocultarLiquidacionParaOperador(nuevoTurnoCerrado)
     });
   } catch (error) {
@@ -953,10 +740,96 @@ const autenticarSupervisor = (req, res) => {
 };
 
 /**
- * Obtiene el historial filtrable de turnos y calcula métricas clave de supervisión:
- * - Total estabilizadas hoy y últimos 7 días
- * - Comparativa entre Primer Turno y Segundo Turno
- * - Rendimiento vs Contador de Máquina y mermas/diferencias (sobre turnos cerrados)
+ * Endpoint centralizado de Auditoría y Conteo Oficial del Supervisor (protegido con x-clave-supervisor).
+ * Recibe `{ contadorMaquina, armadurasProcesadas, observacionesSupervisor }`, marca `auditadoPorSupervisor: true`,
+ * dispara el hook `save()` para recalcular diferencia y toda la liquidación del personal presente,
+ * y devuelve el turno actualizado.
+ * PUT /api/turnos/:id/auditar-produccion
+ */
+const auditarProduccionTurno = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { contadorMaquina, armadurasProcesadas, observacionesSupervisor } = req.body;
+
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({
+        exito: false,
+        mensaje: 'El identificador del turno no es válido.'
+      });
+    }
+
+    const maquinaNum = Number(contadorMaquina);
+    const procesadasNum = Number(armadurasProcesadas);
+
+    if (
+      contadorMaquina === undefined ||
+      contadorMaquina === null ||
+      contadorMaquina === '' ||
+      !Number.isFinite(maquinaNum) ||
+      maquinaNum < 0
+    ) {
+      return res.status(400).json({
+        exito: false,
+        mensaje: 'Debe ingresar un valor numérico válido (mayor o igual a 0) para Producción Máquina.'
+      });
+    }
+
+    if (
+      armadurasProcesadas === undefined ||
+      armadurasProcesadas === null ||
+      armadurasProcesadas === '' ||
+      !Number.isFinite(procesadasNum) ||
+      procesadasNum < 0
+    ) {
+      return res.status(400).json({
+        exito: false,
+        mensaje:
+          'Debe ingresar un valor numérico válido (mayor o igual a 0) para Armaduras Realizadas / Estabilizadas.'
+      });
+    }
+
+    const turno = await Turno.findById(id);
+    if (!turno) {
+      return res.status(404).json({
+        exito: false,
+        mensaje: 'No se encontró el turno especificado para auditar.'
+      });
+    }
+
+    turno.contadorMaquina = Math.round(maquinaNum);
+    turno.armadurasProcesadas = Math.round(procesadasNum);
+    turno.totalEstabilizadas = Math.round(procesadasNum);
+    turno.auditadoPorSupervisor = true;
+    turno.fechaAuditoriaSupervisor = new Date();
+    if (observacionesSupervisor !== undefined) {
+      turno.observacionesSupervisor = String(observacionesSupervisor || '').trim();
+    }
+
+    // Dispara pre('save') para recalcular automáticamente diferencia y liquidación de nómina
+    await turno.save();
+
+    const turnoRespuesta = normalizarObjetoTurnoRespuesta(
+      turno.toObject ? turno.toObject() : { ...turno }
+    );
+    turnoRespuesta.liquidacion = calcularLiquidacionTurno(turnoRespuesta);
+
+    return res.status(200).json({
+      exito: true,
+      mensaje: 'Conteo oficial guardado y liquidación del turno recalculada correctamente.',
+      turno: turnoRespuesta
+    });
+  } catch (error) {
+    console.error('[Controlador Turno] Error al auditar producción del turno:', error);
+    return res.status(400).json({
+      exito: false,
+      mensaje: error.message || 'No se pudo guardar el conteo oficial del turno.'
+    });
+  }
+};
+
+/**
+ * Obtiene el historial filtrable de turnos y calcula métricas clave de supervisión
+ * 100% alimentadas por los conteos oficiales auditados por el supervisor.
  * GET /api/turnos/supervisor/estadisticas
  */
 const obtenerEstadisticasEHistorial = async (req, res) => {
@@ -983,62 +856,9 @@ const obtenerEstadisticasEHistorial = async (req, res) => {
       }
     }
 
-    // Consulta de turnos según los filtros seleccionados
     const turnosFiltrados = await Turno.find(filtro).sort({ fecha: -1, createdAt: -1 });
 
-    // Consulta global para métricas de Hoy y Semana actual (últimos 7 días)
-    const ahora = new Date();
-    const inicioHoy = new Date(ahora.getFullYear(), ahora.getMonth(), ahora.getDate(), 0, 0, 0, 0);
-    const finHoy = new Date(ahora.getFullYear(), ahora.getMonth(), ahora.getDate(), 23, 59, 59, 999);
-
-    const inicioSemana = new Date(inicioHoy);
-    inicioSemana.setDate(inicioSemana.getDate() - 6);
-
-    const turnosRecientes = await Turno.find({
-      fecha: { $gte: inicioSemana, $lte: finHoy }
-    });
-
-    const obtenerLiquidacionSegura = (t) => {
-      if (t.estado !== 'Cerrado') {
-        return {
-          tarifaMaquina: TARIFA_MAQUINA,
-          tarifaEstabilizada: TARIFA_ESTABILIZADA,
-          pagosPersonal: [],
-          totalNominaTurno: 0
-        };
-      }
-      return calcularLiquidacionTurno(t);
-    };
-
-    const turnosRecientesHoy = turnosRecientes.filter(
-      (t) => new Date(t.fecha) >= inicioHoy && new Date(t.fecha) <= finHoy
-    );
-
-    const totalEstabilizadasHoy = turnosRecientesHoy.reduce(
-      (acc, t) => acc + (Number(t.totalEstabilizadas) || 0),
-      0
-    );
-
-    const totalEstabilizadasSemana = turnosRecientes.reduce(
-      (acc, t) => acc + (Number(t.totalEstabilizadas) || 0),
-      0
-    );
-
-    const totalNominaHoy = Number(
-      turnosRecientesHoy
-        .reduce((acc, t) => acc + (Number(obtenerLiquidacionSegura(t).totalNominaTurno) || 0), 0)
-        .toFixed(2)
-    );
-
-    const totalNominaSemana = Number(
-      turnosRecientes
-        .reduce((acc, t) => acc + (Number(obtenerLiquidacionSegura(t).totalNominaTurno) || 0), 0)
-        .toFixed(2)
-    );
-
-    // Métricas sobre los turnos filtrados
-    let totalEstabilizadasPeriodo = 0;
-    let totalEstabilizadasCerradasPeriodo = 0;
+    let totalArmadurasPeriodo = 0;
     let totalMaquinaPeriodo = 0;
     let diferenciaTotalPeriodo = 0;
     let totalNominaPeriodo = 0;
@@ -1046,8 +866,8 @@ const obtenerEstadisticasEHistorial = async (req, res) => {
     const comparativaTurnos = {
       primerTurno: {
         cantidadTurnos: 0,
+        turnosAuditados: 0,
         totalEstabilizadas: 0,
-        estabilizadasCerradas: 0,
         totalMaquina: 0,
         diferencia: 0,
         rendimiento: 0,
@@ -1055,8 +875,8 @@ const obtenerEstadisticasEHistorial = async (req, res) => {
       },
       segundoTurno: {
         cantidadTurnos: 0,
+        turnosAuditados: 0,
         totalEstabilizadas: 0,
-        estabilizadasCerradas: 0,
         totalMaquina: 0,
         diferencia: 0,
         rendimiento: 0,
@@ -1066,23 +886,15 @@ const obtenerEstadisticasEHistorial = async (req, res) => {
 
     const turnosNormalizados = turnosFiltrados.map((docTurno) => {
       const turnoBase = docTurno.toObject ? docTurno.toObject() : docTurno;
-      const turno = asegurarPuestosEnObjetoTurno(turnoBase);
-      const estabilizadas = Number(turno.totalEstabilizadas) || 0;
-      const estaCerrado = turno.estado === 'Cerrado';
-      const maquina = estaCerrado ? Number(turno.contadorMaquina) || 0 : 0;
-      const dif = estaCerrado ? Number(turno.diferencia) || 0 : 0;
-      const liquidacion = obtenerLiquidacionSegura(turno);
-      const nominaTurno = estaCerrado ? Number(liquidacion.totalNominaTurno) || 0 : 0;
+      const turno = normalizarObjetoTurnoRespuesta(turnoBase);
+      const estaAuditado = Boolean(turno.auditadoPorSupervisor);
+      const procesadas = estaAuditado ? Number(turno.armadurasProcesadas) || 0 : 0;
+      const maquina = estaAuditado ? Number(turno.contadorMaquina) || 0 : 0;
+      const dif = estaAuditado ? maquina - procesadas : 0;
+      const liquidacion = calcularLiquidacionTurno(turno);
+      const nominaTurno = estaAuditado ? Number(liquidacion.totalNominaTurno) || 0 : 0;
 
       turno.liquidacion = liquidacion;
-
-      totalEstabilizadasPeriodo += estabilizadas;
-      if (estaCerrado) {
-        totalEstabilizadasCerradasPeriodo += estabilizadas;
-        totalMaquinaPeriodo += maquina;
-        diferenciaTotalPeriodo += dif;
-        totalNominaPeriodo = Number((totalNominaPeriodo + nominaTurno).toFixed(2));
-      }
 
       const grupo =
         turno.tipoTurno === 'Primer Turno'
@@ -1090,9 +902,15 @@ const obtenerEstadisticasEHistorial = async (req, res) => {
           : comparativaTurnos.segundoTurno;
 
       grupo.cantidadTurnos += 1;
-      grupo.totalEstabilizadas += estabilizadas;
-      if (estaCerrado) {
-        grupo.estabilizadasCerradas += estabilizadas;
+
+      if (estaAuditado) {
+        totalArmadurasPeriodo += procesadas;
+        totalMaquinaPeriodo += maquina;
+        diferenciaTotalPeriodo += dif;
+        totalNominaPeriodo = Number((totalNominaPeriodo + nominaTurno).toFixed(2));
+
+        grupo.turnosAuditados += 1;
+        grupo.totalEstabilizadas += procesadas;
         grupo.totalMaquina += maquina;
         grupo.diferencia += dif;
         grupo.totalNomina = Number((grupo.totalNomina + nominaTurno).toFixed(2));
@@ -1104,7 +922,7 @@ const obtenerEstadisticasEHistorial = async (req, res) => {
     if (comparativaTurnos.primerTurno.totalMaquina > 0) {
       comparativaTurnos.primerTurno.rendimiento = Number(
         (
-          (comparativaTurnos.primerTurno.estabilizadasCerradas /
+          (comparativaTurnos.primerTurno.totalEstabilizadas /
             comparativaTurnos.primerTurno.totalMaquina) *
           100
         ).toFixed(1)
@@ -1114,7 +932,7 @@ const obtenerEstadisticasEHistorial = async (req, res) => {
     if (comparativaTurnos.segundoTurno.totalMaquina > 0) {
       comparativaTurnos.segundoTurno.rendimiento = Number(
         (
-          (comparativaTurnos.segundoTurno.estabilizadasCerradas /
+          (comparativaTurnos.segundoTurno.totalEstabilizadas /
             comparativaTurnos.segundoTurno.totalMaquina) *
           100
         ).toFixed(1)
@@ -1123,21 +941,16 @@ const obtenerEstadisticasEHistorial = async (req, res) => {
 
     const rendimientoPorcentaje =
       totalMaquinaPeriodo > 0
-        ? Number(((totalEstabilizadasCerradasPeriodo / totalMaquinaPeriodo) * 100).toFixed(1))
+        ? Number(((totalArmadurasPeriodo / totalMaquinaPeriodo) * 100).toFixed(1))
         : 0;
 
     return res.status(200).json({
       exito: true,
       metricas: {
-        totalEstabilizadasHoy,
-        totalEstabilizadasSemana,
-        totalEstabilizadasPeriodo,
-        totalEstabilizadasCerradasPeriodo,
+        totalEstabilizadasPeriodo: totalArmadurasPeriodo,
         totalMaquinaPeriodo,
         diferenciaTotalPeriodo,
         rendimientoPorcentaje,
-        totalNominaHoy,
-        totalNominaSemana,
         totalNominaPeriodo,
         cantidadTurnosPeriodo: turnosNormalizados.length,
         comparativaTurnos
@@ -1156,11 +969,7 @@ const obtenerEstadisticasEHistorial = async (req, res) => {
 
 /**
  * Registra o actualiza con flexibilidad total el "Control de Armaduras Sin Anillar"
- * para un turno específico (sin bloqueos en cascada):
- * - recibidasSinAnillar: 100% editable por el supervisor (sugiere el saldo anterior pero permite sobrescribir).
- * - producidasMaquina: 100% editable por el supervisor (sugiere el contadorMaquina del turno pero permite cualquier valor manual).
- * - dejadasSinAnillar: 100% editable.
- * - anilladasReales: calculado en vivo como (recibidasSinAnillar + producidasMaquina) - dejadasSinAnillar.
+ * para un turno específico (sin bloqueos en cascada).
  * PUT /api/turnos/supervisor/:id/control-sin-anillar
  */
 const actualizarControlSinAnillar = async (req, res) => {
@@ -1205,9 +1014,10 @@ const actualizarControlSinAnillar = async (req, res) => {
 
     await turno.save();
 
-    const turnoRespuesta = asegurarPuestosEnObjetoTurno(
+    const turnoRespuesta = normalizarObjetoTurnoRespuesta(
       turno.toObject ? turno.toObject() : { ...turno }
     );
+    turnoRespuesta.liquidacion = calcularLiquidacionTurno(turnoRespuesta);
 
     return res.status(200).json({
       exito: true,
@@ -1227,13 +1037,12 @@ module.exports = {
   obtenerTurnoActivo,
   iniciarTurno,
   actualizarDatosTurno,
-  agregarRegistroParcial,
-  eliminarRegistroParcial,
   cerrarTurno,
   terminarTurno,
   reclamarControlTurno,
   guardarYCerrarTurnoDirecto,
   autenticarSupervisor,
+  auditarProduccionTurno,
   obtenerEstadisticasEHistorial,
   actualizarControlSinAnillar
 };

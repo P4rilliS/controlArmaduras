@@ -3,20 +3,23 @@ import {
   DollarSign,
   Users,
   Calculator,
-  CheckCircle2
+  CheckCircle2,
+  AlertCircle
 } from 'lucide-react';
 import {
   calcularLiquidacionTurnoCliente,
   formatearMonedaUSD,
-  formatearFechaConDia
+  formatearFechaConDia,
+  obtenerArmadurasProcesadasTurno,
+  esTurnoAuditado
 } from '../utilidades/exportarExcel';
 
 /**
  * Sección destacada de "Sumatoria y Resumen Consolidado" para el Panel del Supervisor.
- * Se recalcula automáticamente en tiempo real mediante useMemo sobre el arreglo de
- * turnos filtrados (`turnosFiltrados`), mostrando:
+ * Alimentada 100% por los conteos oficiales auditados por el supervisor (`contadorMaquina` y
+ * `armadurasProcesadas`), mostrando:
  * 1. Tarjeta ejecutiva principal del valor financiero: Total a Pagar Nómina ($ USD).
- * 2. Tabla simplificada de Resumen por Trabajador (Turnos trabajados, Total Armaduras Realizadas y Monto Total a Transferir en $ USD).
+ * 2. Tabla de Resumen por Trabajador (Nombre, Turnos Trabajados, Total Armaduras Realizadas y Monto a Transferir en $ USD).
  */
 const ResumenTotalesFiltro = ({
   turnosFiltrados = [],
@@ -26,8 +29,8 @@ const ResumenTotalesFiltro = ({
 }) => {
   const resumenConsolidado = useMemo(() => {
     let totalNominaUSD = 0;
-    let turnosCerradosCount = 0;
-    let turnosEnProgresoCount = 0;
+    let turnosAuditadosCount = 0;
+    let turnosPendientesCount = 0;
 
     const mapaTrabajadores = {};
 
@@ -46,49 +49,42 @@ const ResumenTotalesFiltro = ({
     };
 
     turnosFiltrados.forEach((turno) => {
-      const sumaParciales = (turno.registrosParciales || []).reduce(
-        (acc, item) => acc + (Number(item.cantidad) || 0),
-        0
-      );
-      const cantEstabilizadas =
-        turno.totalEstabilizadas !== undefined && turno.totalEstabilizadas !== null
-          ? Number(turno.totalEstabilizadas) || 0
-          : sumaParciales;
+      const auditado = esTurnoAuditado(turno);
 
-      const estaCerrado = !turno.estado || turno.estado === 'Cerrado';
-      const cantMaquina = estaCerrado ? Number(turno.contadorMaquina) || 0 : 0;
-
-      if (estaCerrado) {
-        turnosCerradosCount += 1;
-        const liquidacion = calcularLiquidacionTurnoCliente(turno);
-        const costoTurno = Number(liquidacion.totalNominaTurno) || 0;
-        totalNominaUSD = Number((totalNominaUSD + costoTurno).toFixed(2));
-
-        (liquidacion.pagosPersonal || []).forEach((pago) => {
-          // Regla estricta: si un trabajador tuvo inasistencia (asistio === false),
-          // no se le computa el turno ni se le acreditan piezas ni dinero.
-          if (pago.asistio === false || !pago.nombre) return;
-
-          const reg = asegurarTrabajador(pago.nombre);
-          if (!reg) return;
-
-          reg.turnosParticipados += 1;
-
-          if (pago.concepto === 'Máquina + Estabilizado') {
-            reg.totalArmadurasLiquidadas += cantMaquina + cantEstabilizadas;
-          } else if (pago.concepto === 'Máquina') {
-            reg.totalArmadurasLiquidadas += cantMaquina;
-          } else {
-            reg.totalArmadurasLiquidadas += cantEstabilizadas;
-          }
-
-          reg.montoTotalUSD = Number(
-            (reg.montoTotalUSD + (Number(pago.montoPagar) || 0)).toFixed(2)
-          );
-        });
-      } else {
-        turnosEnProgresoCount += 1;
+      if (!auditado) {
+        turnosPendientesCount += 1;
+        return;
       }
+
+      turnosAuditadosCount += 1;
+      const cantMaquina = Math.max(0, Number(turno.contadorMaquina) || 0);
+      const cantProcesadas = obtenerArmadurasProcesadasTurno(turno);
+
+      const liquidacion = calcularLiquidacionTurnoCliente(turno);
+      const costoTurno = Number(liquidacion.totalNominaTurno) || 0;
+      totalNominaUSD = Number((totalNominaUSD + costoTurno).toFixed(2));
+
+      (liquidacion.pagosPersonal || []).forEach((pago) => {
+        // Si un trabajador faltó (asistio === false), no se le computa el turno ni dinero
+        if (pago.asistio === false || !pago.nombre) return;
+
+        const reg = asegurarTrabajador(pago.nombre);
+        if (!reg) return;
+
+        reg.turnosParticipados += 1;
+
+        if (pago.concepto === 'Máquina + Estabilizado') {
+          reg.totalArmadurasLiquidadas += cantMaquina + cantProcesadas;
+        } else if (pago.concepto === 'Máquina') {
+          reg.totalArmadurasLiquidadas += cantMaquina;
+        } else {
+          reg.totalArmadurasLiquidadas += cantProcesadas;
+        }
+
+        reg.montoTotalUSD = Number(
+          (reg.montoTotalUSD + (Number(pago.montoPagar) || 0)).toFixed(2)
+        );
+      });
     });
 
     const listaTrabajadores = Object.values(mapaTrabajadores).sort(
@@ -102,8 +98,8 @@ const ResumenTotalesFiltro = ({
 
     return {
       totalNominaUSD,
-      turnosCerradosCount,
-      turnosEnProgresoCount,
+      turnosAuditadosCount,
+      turnosPendientesCount,
       listaTrabajadores,
       totalArmadurasLiquidadasGlobal
     };
@@ -111,8 +107,8 @@ const ResumenTotalesFiltro = ({
 
   const {
     totalNominaUSD,
-    turnosCerradosCount,
-    turnosEnProgresoCount,
+    turnosAuditadosCount,
+    turnosPendientesCount,
     listaTrabajadores,
     totalArmadurasLiquidadasGlobal
   } = resumenConsolidado;
@@ -135,7 +131,7 @@ const ResumenTotalesFiltro = ({
 
   return (
     <section className="bg-white rounded-2xl shadow-lg border-2 border-emerald-600/80 overflow-hidden w-full">
-      {/* Cabecera de la sección de Sumatoria y Resumen Consolidado */}
+      {/* Cabecera */}
       <div className="bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 text-white px-4 sm:px-6 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-slate-700">
         <div className="flex items-start sm:items-center gap-3">
           <div className="p-2.5 rounded-xl bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 shrink-0">
@@ -159,21 +155,23 @@ const ResumenTotalesFiltro = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-xs font-extrabold">
-          <span className="bg-slate-800 text-emerald-300 border border-slate-700 px-3 py-1.5 rounded-xl">
-            {turnosCerradosCount} {turnosCerradosCount === 1 ? 'turno cerrado' : 'turnos cerrados'}
+          <span className="inline-flex items-center gap-1 bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 px-3 py-1.5 rounded-xl">
+            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+            {turnosAuditadosCount}{' '}
+            {turnosAuditadosCount === 1 ? 'auditado' : 'auditados'}
           </span>
-          {turnosEnProgresoCount > 0 && (
-            <span className="bg-amber-500/20 text-amber-300 border border-amber-500/30 px-3 py-1.5 rounded-xl">
-              {turnosEnProgresoCount} en progreso
+          {turnosPendientesCount > 0 && (
+            <span className="inline-flex items-center gap-1 bg-amber-500/20 text-amber-300 border border-amber-500/30 px-3 py-1.5 rounded-xl">
+              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+              {turnosPendientesCount}{' '}
+              {turnosPendientesCount === 1 ? 'pendiente de conteo' : 'pendientes de conteo'}
             </span>
           )}
         </div>
       </div>
 
       <div className="p-4 sm:p-6 space-y-6 bg-slate-50/60">
-        {/* ===================================================================
-            1. TARJETA EJECUTIVA PRINCIPAL: TOTAL A PAGAR NÓMINA ($ USD)
-           =================================================================== */}
+        {/* 1. TARJETA EJECUTIVA PRINCIPAL: TOTAL A PAGAR NÓMINA ($ USD) */}
         <div className="bg-slate-900 text-white p-5 sm:p-6 rounded-2xl shadow-md border-b-4 border-emerald-500 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
           <div className="space-y-1">
             <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-emerald-400">
@@ -181,7 +179,7 @@ const ResumenTotalesFiltro = ({
               <span>Total a Pagar Nómina ($ USD)</span>
             </div>
             <p className="text-xs sm:text-sm font-semibold text-slate-300">
-              Suma total de mano de obra liquidada en el filtro seleccionado
+              Suma exacta de mano de obra liquidada en los turnos auditados del filtro activo
             </p>
           </div>
 
@@ -192,9 +190,7 @@ const ResumenTotalesFiltro = ({
           </div>
         </div>
 
-        {/* ===================================================================
-            2. TABLA DE RESUMEN POR TRABAJADOR (NÓMINA ACUMULADA DEL FILTRO)
-           =================================================================== */}
+        {/* 2. TABLA DE RESUMEN POR TRABAJADOR (NÓMINA ACUMULADA A TRANSFERIR) */}
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
           <div className="bg-slate-800 text-white px-4 sm:px-5 py-3.5 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -205,13 +201,15 @@ const ResumenTotalesFiltro = ({
             </div>
             <span className="text-xs font-bold text-emerald-300">
               {listaTrabajadores.length}{' '}
-              {listaTrabajadores.length === 1 ? 'operador activo' : 'operadores activos'} en el filtro
+              {listaTrabajadores.length === 1 ? 'operador liquidado' : 'operadores liquidados'} en
+              el filtro
             </span>
           </div>
 
           {listaTrabajadores.length === 0 ? (
             <div className="p-6 text-center text-slate-500 text-sm">
-              No hay turnos cerrados con liquidación de nómina en el rango de filtro seleccionado.
+              No hay turnos auditados con liquidación de nómina en el rango de filtro seleccionado.
+              Cargue el conteo oficial en el historial inferior para calcular los pagos.
             </div>
           ) : (
             <>
@@ -245,7 +243,9 @@ const ResumenTotalesFiltro = ({
                         </span>
                       </div>
                       <div>
-                        <span className="text-slate-500 font-bold block">Total Armaduras Realizadas</span>
+                        <span className="text-slate-500 font-bold block">
+                          Total Armaduras Realizadas
+                        </span>
                         <span className="font-black text-slate-900 text-sm">
                           {trabajador.totalArmadurasLiquidadas.toLocaleString('es-ES')} uds.
                         </span>
@@ -264,7 +264,7 @@ const ResumenTotalesFiltro = ({
                 </div>
               </div>
 
-              {/* Vista Tablet / Escritorio: Tabla simplificada de 4 columnas */}
+              {/* Vista Tablet / Escritorio: Tabla definitiva de 4 columnas */}
               <div className="hidden md:block overflow-x-auto">
                 <table className="w-full text-left border-collapse text-sm">
                   <thead className="bg-slate-100 text-slate-600 text-xs font-extrabold uppercase tracking-wider border-b border-slate-200">
@@ -324,4 +324,3 @@ const ResumenTotalesFiltro = ({
 };
 
 export default ResumenTotalesFiltro;
-

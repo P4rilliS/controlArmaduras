@@ -1,6 +1,7 @@
 /**
  * Servicio de comunicación con el backend REST API para la gestión
- * de turnos, control por sesión de dispositivo, registros parciales y panel de supervisión.
+ * simplificada de turnos en planta (apertura y cierre), control por sesión
+ * de dispositivo y auditoría/liquidación centralizada del Panel de Supervisión.
  */
 const URL_BASE_API = import.meta.env.VITE_API_URL || '/api/turnos';
 
@@ -13,7 +14,11 @@ export const CLAVE_TOKEN_TURNO_ACTIVO = 'token_turno_activo';
  * Genera un identificador único aleatorio para vincular el turno al dispositivo actual.
  */
 export const generarTokenDispositivo = () => {
-  if (typeof window !== 'undefined' && window.crypto && typeof window.crypto.randomUUID === 'function') {
+  if (
+    typeof window !== 'undefined' &&
+    window.crypto &&
+    typeof window.crypto.randomUUID === 'function'
+  ) {
     return window.crypto.randomUUID();
   }
   return `disp-${Date.now()}-${Math.random().toString(36).substring(2, 11)}`;
@@ -90,8 +95,7 @@ export const reclamarControlDispositivo = async (idTurno, tokenDispositivo) => {
 };
 
 /**
- * Actualiza los metadatos del turno (tipoTurno, encargado, operadores)
- * mientras el turno permanece "En Progreso".
+ * Actualiza los metadatos del turno (tipoTurno y puestos) mientras el turno permanece "En Progreso".
  */
 export const actualizarMetadatosTurno = async (idTurno, datosTurno) => {
   const respuesta = await fetch(`${URL_BASE_API}/${idTurno}/datos`, {
@@ -103,42 +107,20 @@ export const actualizarMetadatosTurno = async (idTurno, datosTurno) => {
 };
 
 /**
- * Registra un nuevo lote parcial de armaduras estabilizadas en el turno activo.
+ * Cierra el turno activo en planta sin exigir lotes parciales ni contador de máquina.
+ * El turno pasa a estado "Cerrado" (pendiente de conteo oficial del supervisor).
  */
-export const registrarLoteParcial = async (idTurno, loteParcial) => {
-  const respuesta = await fetch(`${URL_BASE_API}/${idTurno}/parciales`, {
-    method: 'POST',
-    headers: obtenerCabecerasConToken(),
-    body: JSON.stringify(loteParcial)
-  });
-  return procesarRespuesta(respuesta);
-};
-
-/**
- * Elimina un lote parcial registrado por error (únicamente si el turno sigue "En Progreso").
- */
-export const borrarLoteParcial = async (idTurno, idParcial) => {
-  const respuesta = await fetch(`${URL_BASE_API}/${idTurno}/parciales/${idParcial}`, {
-    method: 'DELETE',
-    headers: obtenerCabecerasConToken()
-  });
-  return procesarRespuesta(respuesta);
-};
-
-/**
- * Cierra el turno activo enviando el contador de máquina y calculando totales y diferencia.
- */
-export const finalizarTurnoActivo = async (idTurno, contadorMaquina) => {
+export const finalizarTurnoActivo = async (idTurno) => {
   const respuesta = await fetch(`${URL_BASE_API}/${idTurno}/cerrar`, {
     method: 'PUT',
     headers: obtenerCabecerasConToken(),
-    body: JSON.stringify({ contadorMaquina })
+    body: JSON.stringify({})
   });
   return procesarRespuesta(respuesta);
 };
 
 /**
- * Guarda y cierra directamente un turno completo en una sola petición.
+ * Guarda y cierra directamente un turno operado en respaldo local al recuperar conexión.
  */
 export const guardarYCerrarTurnoCompleto = async (datosCompletos) => {
   const respuesta = await fetch(`${URL_BASE_API}/cerrar-completo`, {
@@ -183,6 +165,27 @@ export const obtenerDatosSupervisor = async (claveSupervisor = '', filtros = {})
       'Content-Type': 'application/json',
       ...(claveSupervisor ? { 'x-clave-supervisor': claveSupervisor } : {})
     }
+  });
+  return procesarRespuesta(respuesta);
+};
+
+/**
+ * Audita y guarda el conteo oficial del supervisor (Producción Máquina y Armaduras Realizadas)
+ * disparando la liquidación automática de nómina en el backend.
+ * PUT /api/turnos/:id/auditar-produccion
+ */
+export const auditarProduccionSupervisor = async (
+  idTurno,
+  datosAuditoria,
+  claveSupervisor = ''
+) => {
+  const respuesta = await fetch(`${URL_BASE_API}/${idTurno}/auditar-produccion`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(claveSupervisor ? { 'x-clave-supervisor': claveSupervisor } : {})
+    },
+    body: JSON.stringify(datosAuditoria)
   });
   return procesarRespuesta(respuesta);
 };

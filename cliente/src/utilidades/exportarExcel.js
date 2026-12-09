@@ -1,8 +1,10 @@
 /**
- * Utilidad para el manejo seguro de fechas locales, cálculo de horas trabajadas,
- * normalización de los 3 puestos de línea (Máquina, Anillador, Estabilizador),
- * liquidación de nómina por producción ($0.35 máquina / $0.30 estabilizado)
- * y exportación del resumen y detalle de turnos a un archivo CSV compatible con Excel.
+ * Utilidad centralizada para:
+ * - Manejo seguro de fechas locales y cálculo de duración de turnos
+ * - Normalización de los 3 puestos de línea (Máquina, Anillador, Estabilizador)
+ * - Lectura de conteos oficiales auditados por el supervisor (`contadorMaquina` y `armadurasProcesadas`)
+ * - Liquidación de nómina por producción ($0.35 máquina / $0.30 estabilizado)
+ * - Exportación del consolidado auditado a un archivo CSV compatible con Excel
  */
 
 export const TARIFA_MAQUINA_USD = 0.35;
@@ -105,6 +107,28 @@ export const obtenerPuestosNormalizadosTurno = (turno) => {
 };
 
 /**
+ * Obtiene el conteo oficial de armaduras procesadas/estabilizadas ingresado por el supervisor.
+ */
+export const obtenerArmadurasProcesadasTurno = (turno) => {
+  if (!turno) return 0;
+  if (turno.armadurasProcesadas !== undefined && turno.armadurasProcesadas !== null) {
+    return Math.max(0, Number(turno.armadurasProcesadas) || 0);
+  }
+  return Math.max(0, Number(turno.totalEstabilizadas) || 0);
+};
+
+/**
+ * Determina si un turno ya cuenta con cifras oficiales cargadas/auditadas por el supervisor.
+ */
+export const esTurnoAuditado = (turno) => {
+  if (!turno) return false;
+  if (turno.auditadoPorSupervisor === true) return true;
+  const cantMaquina = Math.max(0, Number(turno.contadorMaquina) || 0);
+  const cantProcesadas = obtenerArmadurasProcesadasTurno(turno);
+  return turno.auditadoPorSupervisor === undefined && (cantMaquina > 0 || cantProcesadas > 0);
+};
+
+/**
  * Devuelve un resumen legible de los trabajadores presentes en el turno.
  */
 export const obtenerResumenEquipoTurno = (turno) => {
@@ -147,14 +171,19 @@ export const formatearMonedaUSD = (monto) => {
 };
 
 /**
- * Calcula o normaliza la liquidación de pago por producción del turno según la asistencia real:
- * - Si un puesto tuvo inasistencia (`!asistio` o `!trabajador`): devenga estrictamente $0.00 y no se incluye en pagos activos.
- * - Puesto Máquina presente: devenga (contadorMaquina * 0.35). Si trabajó completamente solo
- *   (sin anillador ni estabilizador presentes), suma también (totalEstabilizadas * 0.30).
- * - Puesto Anillador presente: devenga (totalEstabilizadas * 0.30).
- * - Puesto Estabilizador presente: devenga (totalEstabilizadas * 0.30).
+ * Calcula la liquidación oficial de mano de obra del turno usando EXCLUSIVAMENTE
+ * `contadorMaquina` y `armadurasProcesadas` ingresados por el supervisor (o overrides en vivo del modal).
+ * - Si `esProduccionInterna === true`: $0.00.
+ * - Si no está auditado y ambos conteos son 0 (sin overrides): $0.00.
+ * - Puesto Máquina presente: `contadorMaquina * $0.35` (+ `armadurasProcesadas * $0.30` si trabajó solo y > 0).
+ * - Puesto Anillador presente: `armadurasProcesadas * $0.30`.
+ * - Puesto Estabilizador presente: `armadurasProcesadas * $0.30`.
  */
-export const calcularLiquidacionTurnoCliente = (turno, contadorMaquinaOverride = null) => {
+export const calcularLiquidacionTurnoCliente = (
+  turno,
+  contadorMaquinaOverride = null,
+  armadurasProcesadasOverride = null
+) => {
   if (!turno || turno.esProduccionInterna === true) {
     return {
       tarifaMaquina: TARIFA_MAQUINA_USD,
@@ -164,19 +193,30 @@ export const calcularLiquidacionTurnoCliente = (turno, contadorMaquinaOverride =
     };
   }
 
-  const sumaParciales = (turno.registrosParciales || []).reduce(
-    (acc, item) => acc + (Number(item.cantidad) || 0),
-    0
-  );
-  const cantidadEstabilizadas =
-    turno.totalEstabilizadas !== undefined && turno.totalEstabilizadas !== null
-      ? Number(turno.totalEstabilizadas)
-      : sumaParciales;
+  const hayOverride =
+    (contadorMaquinaOverride !== null && contadorMaquinaOverride !== undefined) ||
+    (armadurasProcesadasOverride !== null && armadurasProcesadasOverride !== undefined);
 
   const cantidadMaquina =
     contadorMaquinaOverride !== null && contadorMaquinaOverride !== undefined
-      ? Number(contadorMaquinaOverride) || 0
-      : Number(turno.contadorMaquina) || 0;
+      ? Math.max(0, Number(contadorMaquinaOverride) || 0)
+      : Math.max(0, Number(turno.contadorMaquina) || 0);
+
+  const cantidadProcesadas =
+    armadurasProcesadasOverride !== null && armadurasProcesadasOverride !== undefined
+      ? Math.max(0, Number(armadurasProcesadasOverride) || 0)
+      : obtenerArmadurasProcesadasTurno(turno);
+
+  const auditado = hayOverride || esTurnoAuditado(turno);
+
+  if (!auditado && cantidadMaquina === 0 && cantidadProcesadas === 0) {
+    return {
+      tarifaMaquina: TARIFA_MAQUINA_USD,
+      tarifaEstabilizada: TARIFA_ESTABILIZADA_USD,
+      pagosPersonal: [],
+      totalNominaTurno: 0
+    };
+  }
 
   const tarifaMaq = TARIFA_MAQUINA_USD;
   const tarifaEst = TARIFA_ESTABILIZADA_USD;
@@ -191,14 +231,14 @@ export const calcularLiquidacionTurnoCliente = (turno, contadorMaquinaOverride =
   );
 
   const pagoMaquinaBase = Number((cantidadMaquina * tarifaMaq).toFixed(2));
-  const pagoEstabilizadoBase = Number((cantidadEstabilizadas * tarifaEst).toFixed(2));
+  const pagoEstabilizadoBase = Number((cantidadProcesadas * tarifaEst).toFixed(2));
 
   const pagosPersonal = [];
 
   // 1. Puesto Máquina (Encargado)
   if (maquinaPresente) {
     const trabajaCompletamenteSolo = !anilladorPresente && !estabilizadorPresente;
-    if (trabajaCompletamenteSolo && cantidadEstabilizadas > 0) {
+    if (trabajaCompletamenteSolo && cantidadProcesadas > 0) {
       const montoSolo = Number((pagoMaquinaBase + pagoEstabilizadoBase).toFixed(2));
       pagosPersonal.push({
         nombre: puestoMaquina.trabajador,
@@ -206,7 +246,7 @@ export const calcularLiquidacionTurnoCliente = (turno, contadorMaquinaOverride =
         rol: 'Máquina (Encargado)',
         asistio: true,
         concepto: 'Máquina + Estabilizado',
-        detalleBase: `${cantidadMaquina} máq. ($${pagoMaquinaBase.toFixed(2)}) + ${cantidadEstabilizadas} est. ($${pagoEstabilizadoBase.toFixed(2)})`,
+        detalleBase: `${cantidadMaquina} máq. ($${pagoMaquinaBase.toFixed(2)}) + ${cantidadProcesadas} est. ($${pagoEstabilizadoBase.toFixed(2)})`,
         montoPagar: montoSolo
       });
     } else {
@@ -230,7 +270,7 @@ export const calcularLiquidacionTurnoCliente = (turno, contadorMaquinaOverride =
       rol: 'Anillador',
       asistio: true,
       concepto: 'Estabilizado',
-      detalleBase: `${cantidadEstabilizadas} armaduras × $${tarifaEst.toFixed(2)}`,
+      detalleBase: `${cantidadProcesadas} armaduras × $${tarifaEst.toFixed(2)}`,
       montoPagar: pagoEstabilizadoBase
     });
   }
@@ -243,7 +283,7 @@ export const calcularLiquidacionTurnoCliente = (turno, contadorMaquinaOverride =
       rol: 'Estabilizador',
       asistio: true,
       concepto: 'Estabilizado',
-      detalleBase: `${cantidadEstabilizadas} armaduras × $${tarifaEst.toFixed(2)}`,
+      detalleBase: `${cantidadProcesadas} armaduras × $${tarifaEst.toFixed(2)}`,
       montoPagar: pagoEstabilizadoBase
     });
   }
@@ -303,9 +343,6 @@ export const formatearFechaConDia = (fechaStr) => {
   return texto.charAt(0).toUpperCase() + texto.slice(1);
 };
 
-/**
- * Alias de compatibilidad que devuelve siempre la fecha con el día de la semana capitalizado.
- */
 export const formatearFechaLegible = formatearFechaConDia;
 
 /**
@@ -334,41 +371,44 @@ export const calcularDuracionTurno = (turno) => {
 };
 
 /**
- * Genera y descarga un archivo CSV compatible con Excel con el consolidado de los turnos
- * (incluyendo Hora Apertura, Hora Cierre, Tiempo Trabajado y Liquidación de Nómina en USD)
- * y el desglose hora por hora.
+ * Genera y descarga un archivo CSV compatible con Excel con el consolidado auditado
+ * por el supervisor (Producción Máquina, Armaduras Realizadas, Diferencia, Liquidación y
+ * Resumen Acumulado de Nómina a Transferir por Trabajador).
  */
-export const exportarTurnosAExcelCSV = (turnos = [], etiquetaFiltro = 'resumen_dia') => {
+export const exportarTurnosAExcelCSV = (turnos = [], etiquetaFiltro = 'resumen_supervisor') => {
   if (!Array.isArray(turnos) || turnos.length === 0) {
     alert('No hay registros de turnos disponibles para exportar.');
     return;
   }
 
-  // Usamos punto y coma (;) para que Excel en español separe las columnas automáticamente
   const SEPARADOR = ';';
 
   const encabezadosResumen = [
     'Fecha',
     'Tipo de Turno',
-    'Estado',
+    'Estado Turno',
+    'Estado Auditoría',
     'Hora Apertura',
     'Hora Cierre',
     'Tiempo Trabajado',
     'Puesto Máquina (Encargado)',
     'Puesto Anillador',
     'Puesto Estabilizador',
-    'Cant. Entregas Parciales',
-    'Total Armaduras Estabilizadas',
-    'Contador de Máquina',
-    'Diferencia / Merma (Máquina - Estabilizadas)',
+    'Producción Máquina (Auditada)',
+    'Armaduras Realizadas / Estabilizadas (Auditadas)',
+    'Diferencia / Merma (Máquina - Realizadas)',
     'Rendimiento (%)',
     'Costo Mano de Obra ($ USD)',
-    'Desglose de Pagos por Trabajador'
+    'Desglose de Pagos por Trabajador',
+    'Observaciones del Supervisor'
   ];
+
+  const mapaNominaTrabajadores = {};
 
   const filasResumen = turnos.map((turno) => {
     const fechaFormateada = formatearFechaLegible(turno.fecha);
     const estaCerrado = turno.estado === 'Cerrado';
+    const auditado = esTurnoAuditado(turno);
     const horaApertura = turno.horaApertura || '-';
     const horaCierre = estaCerrado ? turno.horaCierre || '-' : 'En curso';
     const duracion = calcularDuracionTurno(turno);
@@ -388,125 +428,109 @@ export const exportarTurnosAExcelCSV = (turnos = [], etiquetaFiltro = 'resumen_d
         ? puestoEstabilizador.trabajador
         : 'Falta / Sin asignar';
 
-    const cantParciales = turno.registrosParciales?.length || 0;
-    const estabilizadas = Number(turno.totalEstabilizadas) || 0;
-    const maquina = estaCerrado ? Number(turno.contadorMaquina) || 0 : 'En curso';
-    const diferencia = estaCerrado ? Number(turno.diferencia) || 0 : 'Pendiente';
+    const cantMaquina = auditado ? Math.max(0, Number(turno.contadorMaquina) || 0) : 0;
+    const cantProcesadas = auditado ? obtenerArmadurasProcesadasTurno(turno) : 0;
+    const diferencia = auditado ? cantMaquina - cantProcesadas : 'Pendiente';
     const rendimiento =
-      estaCerrado && Number(turno.contadorMaquina) > 0
-        ? `${((estabilizadas / Number(turno.contadorMaquina)) * 100).toFixed(1)}%`
-        : estaCerrado
+      auditado && cantMaquina > 0
+        ? `${((cantProcesadas / cantMaquina) * 100).toFixed(1)}%`
+        : auditado
         ? '0.0%'
-        : 'En curso';
+        : 'Pendiente';
 
-    const liquidacion = estaCerrado ? calcularLiquidacionTurnoCliente(turno) : null;
-    const costoNomina = estaCerrado
+    const liquidacion = auditado ? calcularLiquidacionTurnoCliente(turno) : null;
+    const costoNomina = auditado
       ? formatearMonedaUSD(liquidacion.totalNominaTurno)
-      : 'En curso';
-    const desglosePagos = estaCerrado
-      ? turno.esProduccionInterna
-        ? 'Producción Interna / Supervisor (Sin Nómina: $0.00)'
-        : liquidacion.pagosPersonal
-            .map(
-              (p) => `${p.nombre} (${p.rol} - ${p.concepto}): ${formatearMonedaUSD(p.montoPagar)}`
-            )
-            .join(' | ')
-      : 'Pendiente de cierre';
+      : formatearMonedaUSD(0);
+
+    if (auditado && liquidacion && !turno.esProduccionInterna) {
+      liquidacion.pagosPersonal.forEach((pago) => {
+        if (pago.asistio === false || !pago.nombre) return;
+        if (!mapaNominaTrabajadores[pago.nombre]) {
+          mapaNominaTrabajadores[pago.nombre] = {
+            nombre: pago.nombre,
+            turnos: 0,
+            armaduras: 0,
+            monto: 0
+          };
+        }
+        const reg = mapaNominaTrabajadores[pago.nombre];
+        reg.turnos += 1;
+        if (pago.concepto === 'Máquina + Estabilizado') {
+          reg.armaduras += cantMaquina + cantProcesadas;
+        } else if (pago.concepto === 'Máquina') {
+          reg.armaduras += cantMaquina;
+        } else {
+          reg.armaduras += cantProcesadas;
+        }
+        reg.monto = Number((reg.monto + (Number(pago.montoPagar) || 0)).toFixed(2));
+      });
+    }
+
+    const desglosePagos = !auditado
+      ? 'Pendiente de conteo oficial del supervisor'
+      : turno.esProduccionInterna
+      ? 'Producción Interna / Supervisor (Sin Nómina: $0.00)'
+      : liquidacion.pagosPersonal
+          .map(
+            (p) => `${p.nombre} (${p.rol} - ${p.concepto}): ${formatearMonedaUSD(p.montoPagar)}`
+          )
+          .join(' | ');
 
     return [
       fechaFormateada,
       turno.tipoTurno,
       turno.estado,
+      auditado ? 'Auditado / Liquidado' : 'Pendiente de conteo',
       horaApertura,
       horaCierre,
       duracion,
       textoMaquina,
       textoAnillador,
       textoEstabilizador,
-      cantParciales,
-      estabilizadas,
-      maquina,
+      auditado ? cantMaquina : 'Pendiente',
+      auditado ? cantProcesadas : 'Pendiente',
       diferencia,
       rendimiento,
       costoNomina,
-      desglosePagos
+      desglosePagos,
+      turno.observacionesSupervisor || ''
     ]
       .map(escaparValorCSV)
       .join(SEPARADOR);
   });
 
-  // Segunda sección en el mismo archivo: Desglose hora a hora de los registros parciales
-  const encabezadosDetalle = [
-    'Fecha del Turno',
-    'Tipo de Turno',
-    'Equipo Presente',
-    'Hora Apertura Turno',
-    'Hora Cierre Turno',
-    'N° Entrega',
-    'Hora del Reporte',
-    'Armaduras Estabilizadas (Lote)',
-    'Observaciones'
+  // Segunda sección: Resumen Consolidado de Nómina a Transferir por Trabajador
+  const encabezadosTrabajadores = [
+    'Nombre del Trabajador',
+    'Turnos Trabajados (Auditados)',
+    'Total Armaduras Realizadas',
+    'Monto Total a Transferir ($ USD)'
   ];
 
-  const filasDetalle = [];
-  turnos.forEach((turno) => {
-    const fechaFormateada = formatearFechaLegible(turno.fecha);
-    const parciales = turno.registrosParciales || [];
-    const horaApertura = turno.horaApertura || '-';
-    const horaCierre = turno.estado === 'Cerrado' ? turno.horaCierre || '-' : 'En curso';
-    const resumenEquipo = obtenerResumenEquipoTurno(turno);
+  const listaNomina = Object.values(mapaNominaTrabajadores).sort(
+    (a, b) => b.monto - a.monto || a.nombre.localeCompare(b.nombre)
+  );
 
-    if (parciales.length === 0) {
-      filasDetalle.push(
-        [
-          fechaFormateada,
-          turno.tipoTurno,
-          resumenEquipo,
-          horaApertura,
-          horaCierre,
-          0,
-          '-',
-          0,
-          'Sin entregas parciales registradas'
-        ]
-          .map(escaparValorCSV)
-          .join(SEPARADOR)
-      );
-    } else {
-      parciales.forEach((parcial, indice) => {
-        filasDetalle.push(
-          [
-            fechaFormateada,
-            turno.tipoTurno,
-            resumenEquipo,
-            horaApertura,
-            horaCierre,
-            indice + 1,
-            parcial.hora,
-            parcial.cantidad,
-            parcial.observacion || 'Sin observaciones'
-          ]
-            .map(escaparValorCSV)
-            .join(SEPARADOR)
-        );
-      });
-    }
-  });
+  const filasTrabajadores = listaNomina.map((t) =>
+    [t.nombre, t.turnos, t.armaduras, formatearMonedaUSD(t.monto)]
+      .map(escaparValorCSV)
+      .join(SEPARADOR)
+  );
 
   const contenidoCSV = [
-    '"REPORTE CONSOLIDADO DE PRODUCCIÓN, INVENTARIO Y LIQUIDACIÓN DE ARMADURAS"',
+    '"REPORTE OFICIAL DE PRODUCCIÓN AUDITADA Y LIQUIDACIÓN DE NÓMINA - CONTROL DE ARMADURAS"',
     `"Fecha de generación:";"${new Date().toLocaleString('es-ES')}"`,
     '',
-    '"1. RESUMEN CONSOLIDADO Y LIQUIDACIÓN DE NÓMINA POR TURNO"',
+    '"1. CONSOLIDADO DE TURNOS AUDITADOS POR EL SUPERVISOR"',
     encabezadosResumen.map(escaparValorCSV).join(SEPARADOR),
     ...filasResumen,
     '',
-    '"2. DETALLE HORA A HORA DE ENTREGAS PARCIALES"',
-    encabezadosDetalle.map(escaparValorCSV).join(SEPARADOR),
-    ...filasDetalle
+    '"2. RESUMEN POR TRABAJADOR (NÓMINA ACUMULADA A TRANSFERIR)"',
+    encabezadosTrabajadores.map(escaparValorCSV).join(SEPARADOR),
+    ...filasTrabajadores
   ].join('\r\n');
 
-  // Agregar BOM (\uFEFF) para que Excel reconozca tildes y eñes correctamente
   const blob = new Blob(['\uFEFF' + contenidoCSV], {
     type: 'text/csv;charset=utf-8;'
   });

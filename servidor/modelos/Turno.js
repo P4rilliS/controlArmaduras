@@ -71,19 +71,42 @@ const normalizarObjetoPuesto = (puestoRaw, tarifaPorDefecto) => {
 };
 
 /**
- * Calcula el desglose de liquidación de mano de obra del turno según la regla estricta:
- * - Si el turno está marcado como `esProduccionInterna` (Producción Interna / Sin Nómina del Supervisor):
- *   registra la producción para estadísticas e inventario pero genera $0.00 en nómina (`totalNominaTurno = 0`).
- * - Si un trabajador NO asistió a su puesto: montoPagar = $0.00 y no se le computa el turno.
- * - Si viene SOLO el Operador de Máquina (sin anillador ni estabilizador):
- *   * Si solo operó máquina (`totalEstabilizadas === 0`): se le liquida su producción de máquina a $0.35/ud (`concepto: 'Máquina'`).
- *   * Si además estabilizó lotes (`totalEstabilizadas > 0`): se le suma `(contadorMaquina * 0.35) + (totalEstabilizadas * 0.30)` (`concepto: 'Máquina + Estabilizado'`).
- * - Si viene SOLO 1 Anillador o SOLO 1 Estabilizador (sin operador de máquina):
- *   se le liquidan únicamente las armaduras estabilizadas registradas a $0.30/ud (`concepto: 'Estabilizado'`).
- * - totalNominaTurno es la suma exacta únicamente de los puestos con asistencia confirmada.
+ * Obtiene el conteo oficial de armaduras procesadas/estabilizadas auditado por el supervisor,
+ * preservando lectura de documentos históricos que solo tenían `totalEstabilizadas`.
+ */
+const obtenerArmadurasProcesadasOficiales = (docTurno) => {
+  if (!docTurno) return 0;
+  if (docTurno.armadurasProcesadas !== undefined && docTurno.armadurasProcesadas !== null) {
+    return Math.max(0, Number(docTurno.armadurasProcesadas) || 0);
+  }
+  return Math.max(0, Number(docTurno.totalEstabilizadas) || 0);
+};
+
+/**
+ * Determina si un turno ya cuenta con cifras oficiales auditadas por el supervisor.
+ */
+const estaAuditadoPorSupervisor = (docTurno) => {
+  if (!docTurno) return false;
+  if (docTurno.auditadoPorSupervisor === true) return true;
+  const cantMaquina = Math.max(0, Number(docTurno.contadorMaquina) || 0);
+  const cantProcesadas = obtenerArmadurasProcesadasOficiales(docTurno);
+  // Compatibilidad con registros históricos cerrados antes de incorporar la bandera
+  return docTurno.auditadoPorSupervisor === undefined && (cantMaquina > 0 || cantProcesadas > 0);
+};
+
+/**
+ * Calcula el desglose de liquidación de mano de obra del turno según la regla centralizada:
+ * - Fuente única de verdad: `contadorMaquina` y `armadurasProcesadas` ingresados por el Supervisor.
+ * - Si el turno es `esProduccionInterna` (Producción Interna / Sin Nómina): genera $0.00.
+ * - Si el turno NO ha sido auditado aún (`!auditadoPorSupervisor` y ambos valores son 0): genera $0.00.
+ * - Si un trabajador NO asistió a su puesto: montoPagar = $0.00 y 0 turnos computados.
+ * - Puesto Máquina (si asistió): `contadorMaquina * 0.35`. Si trabajó completamente solo
+ *   (sin anillador ni estabilizador) y `armadurasProcesadas > 0`, suma también `armadurasProcesadas * 0.30`.
+ * - Puesto Anillador (si asistió): `armadurasProcesadas * 0.30`.
+ * - Puesto Estabilizador (si asistió): `armadurasProcesadas * 0.30`.
  */
 const calcularLiquidacionDesdePuestos = (docTurno) => {
-  if (docTurno && docTurno.esProduccionInterna === true) {
+  if (!docTurno || docTurno.esProduccionInterna === true) {
     return {
       tarifaMaquina: TARIFA_MAQUINA,
       tarifaEstabilizada: TARIFA_ESTABILIZADA,
@@ -93,7 +116,18 @@ const calcularLiquidacionDesdePuestos = (docTurno) => {
   }
 
   const cantMaquina = Math.max(0, Number(docTurno.contadorMaquina) || 0);
-  const cantEstabilizadas = Math.max(0, Number(docTurno.totalEstabilizadas) || 0);
+  const cantProcesadas = obtenerArmadurasProcesadasOficiales(docTurno);
+  const auditado = estaAuditadoPorSupervisor(docTurno);
+
+  // Si aún no ha sido auditado por el supervisor y sus cifras están en 0, su nómina es $0.00
+  if (!auditado && cantMaquina === 0 && cantProcesadas === 0) {
+    return {
+      tarifaMaquina: TARIFA_MAQUINA,
+      tarifaEstabilizada: TARIFA_ESTABILIZADA,
+      pagosPersonal: [],
+      totalNominaTurno: 0
+    };
+  }
 
   const pMaquina = normalizarObjetoPuesto(
     docTurno.puestoMaquina || docTurno.encargado,
@@ -121,14 +155,14 @@ const calcularLiquidacionDesdePuestos = (docTurno) => {
   const estabilizadorPresente = Boolean(pEstabilizador.asistio && pEstabilizador.trabajador);
 
   const pagoMaquinaBase = Number((cantMaquina * TARIFA_MAQUINA).toFixed(2));
-  const pagoEstabilizadoBase = Number((cantEstabilizadas * TARIFA_ESTABILIZADA).toFixed(2));
+  const pagoEstabilizadoBase = Number((cantProcesadas * TARIFA_ESTABILIZADA).toFixed(2));
 
   const pagosPersonal = [];
 
   // 1. Puesto Máquina (Encargado)
   if (maquinaPresente) {
     const trabajaCompletamenteSolo = !anilladorPresente && !estabilizadorPresente;
-    if (trabajaCompletamenteSolo && cantEstabilizadas > 0) {
+    if (trabajaCompletamenteSolo && cantProcesadas > 0) {
       const montoSolo = Number((pagoMaquinaBase + pagoEstabilizadoBase).toFixed(2));
       pagosPersonal.push({
         nombre: pMaquina.trabajador,
@@ -149,7 +183,6 @@ const calcularLiquidacionDesdePuestos = (docTurno) => {
       });
     }
   } else if (pMaquina.trabajador) {
-    // Si se registró nombre con estatus explícito de inasistencia: $0.00
     pagosPersonal.push({
       nombre: pMaquina.trabajador,
       puesto: 'Máquina',
@@ -250,37 +283,10 @@ const crearEsquemaPuesto = (tarifaPorDefecto) =>
   );
 
 /**
- * Subesquema para cada entrega o lote parcial de armaduras estabilizadas
- * registrado a lo largo de la jornada.
- */
-const esquemaRegistroParcial = new mongoose.Schema(
-  {
-    cantidad: {
-      type: Number,
-      required: [true, 'La cantidad de armaduras estabilizadas es obligatoria'],
-      min: [1, 'La cantidad de armaduras debe ser al menos 1']
-    },
-    hora: {
-      type: String,
-      required: [true, 'La hora exacta del reporte es obligatoria'],
-      trim: true
-    },
-    observacion: {
-      type: String,
-      default: '',
-      trim: true,
-      maxlength: [300, 'La observación no puede exceder los 300 caracteres']
-    }
-  },
-  {
-    _id: true
-  }
-);
-
-/**
- * Esquema principal de Turno para el control de producción e inventario de armaduras.
- * Soporta los 3 puestos operativos independientes (Máquina, Anillador y Estabilizador)
- * permitiendo la apertura y cierre aun cuando 1 o 2 puestos tengan inasistencia.
+ * Esquema principal de Turno para el control de producción y nómina centralizada.
+ * - En planta los operadores únicamente abren (registrando asistencia en los 3 puestos) y cierran el turno.
+ * - El Supervisor carga los conteos oficiales (`contadorMaquina` y `armadurasProcesadas`),
+ *   que constituyen la fuente única de verdad para el cálculo de diferencias y nómina.
  */
 const TurnoEsquema = new mongoose.Schema(
   {
@@ -328,7 +334,7 @@ const TurnoEsquema = new mongoose.Schema(
       type: crearEsquemaPuesto(TARIFA_ESTABILIZADA),
       default: () => ({ trabajador: null, asistio: false, tarifa: TARIFA_ESTABILIZADA })
     },
-    // Campos legados conservados para compatibilidad hacia atrás con consultas e historial previo
+    // Campos legados sincronizados para compatibilidad hacia atrás
     encargado: {
       type: String,
       default: null,
@@ -365,23 +371,42 @@ const TurnoEsquema = new mongoose.Schema(
         }
       ]
     },
-    registrosParciales: {
-      type: [esquemaRegistroParcial],
-      default: []
-    },
-    totalEstabilizadas: {
-      type: Number,
-      default: 0,
-      min: 0
-    },
+    // =========================================================================
+    // CONTEO OFICIAL AUDITADO POR EL SUPERVISOR (FUENTE ÚNICA DE VERDAD)
+    // =========================================================================
     contadorMaquina: {
       type: Number,
       default: 0,
       min: [0, 'El contador de máquina no puede ser un valor negativo']
     },
+    armadurasProcesadas: {
+      type: Number,
+      default: 0,
+      min: [0, 'Las armaduras procesadas no pueden ser un valor negativo']
+    },
+    // Sincronizado con armadurasProcesadas para compatibilidad con reportes previos
+    totalEstabilizadas: {
+      type: Number,
+      default: 0,
+      min: 0
+    },
     diferencia: {
       type: Number,
       default: 0
+    },
+    auditadoPorSupervisor: {
+      type: Boolean,
+      default: false
+    },
+    observacionesSupervisor: {
+      type: String,
+      default: '',
+      trim: true,
+      maxlength: [500, 'Las observaciones del supervisor no pueden exceder los 500 caracteres']
+    },
+    fechaAuditoriaSupervisor: {
+      type: Date,
+      default: null
     },
     estado: {
       type: String,
@@ -479,7 +504,6 @@ TurnoEsquema.pre('validate', function (next) {
   }
   this.operadores = acompanantesPresentes;
 
-  // Validar que si un puesto marca asistio: true tenga trabajador válido
   const listaPuestos = [
     { clave: 'puestoMaquina', etiqueta: 'Máquina (Encargado)', datos: this.puestoMaquina },
     { clave: 'puestoAnillador', etiqueta: 'Anillador', datos: this.puestoAnillador },
@@ -495,12 +519,10 @@ TurnoEsquema.pre('validate', function (next) {
     }
   }
 
-  // Trabajadores con asistencia confirmada
   const trabajadoresPresentes = listaPuestos
     .filter((item) => item.datos.asistio && item.datos.trabajador)
     .map((item) => item.datos.trabajador);
 
-  // Condición de apertura: al menos 1 trabajador presente, o bien turno de Producción Interna (Supervisor)
   if (trabajadoresPresentes.length === 0 && !this.esProduccionInterna) {
     this.invalidate(
       'puestoMaquina',
@@ -508,7 +530,6 @@ TurnoEsquema.pre('validate', function (next) {
     );
   }
 
-  // Validación de unicidad: una misma persona presente no puede ocupar dos puestos distintos
   if (new Set(trabajadoresPresentes).size !== trabajadoresPresentes.length) {
     this.invalidate(
       'puestoMaquina',
@@ -521,25 +542,28 @@ TurnoEsquema.pre('validate', function (next) {
 
 /**
  * Middleware pre-guardado (`pre('save')`):
- * 1. Calcula automáticamente la sumatoria física de `totalEstabilizadas`.
- * 2. Calcula al 100% la `diferencia` (merma) frente al `contadorMaquina`, sin importar inasistencias.
- * 3. Recalcula la `liquidacion` de mano de obra pagando únicamente a los puestos con asistencia confirmada
- *    (o $0.00 cuando `esProduccionInterna` es true).
- * 4. Si existe `controlSinAnillar` registrado, recalcula dinámicamente `anilladasReales = (recibidas + maquina) - dejadas`.
+ * 1. Toma como fuente única de verdad `contadorMaquina` y `armadurasProcesadas` auditados por el supervisor.
+ * 2. Mantiene `totalEstabilizadas` sincronizado con `armadurasProcesadas`.
+ * 3. Recalcula `diferencia = contadorMaquina - armadurasProcesadas` cuando el turno fue auditado.
+ * 4. Recalcula `liquidacion` exclusivamente a partir de las cifras auditadas y la asistencia confirmada.
  */
 TurnoEsquema.pre('save', function (next) {
-  const sumaParciales = (this.registrosParciales || []).reduce(
-    (acumulado, registro) => acumulado + (Number(registro.cantidad) || 0),
-    0
+  const cantMaquina = Math.max(0, Math.round(Number(this.contadorMaquina) || 0));
+  const cantProcesadas = Math.max(
+    0,
+    Math.round(
+      this.armadurasProcesadas !== undefined && this.armadurasProcesadas !== null
+        ? Number(this.armadurasProcesadas) || 0
+        : Number(this.totalEstabilizadas) || 0
+    )
   );
 
-  this.totalEstabilizadas = sumaParciales;
+  this.contadorMaquina = cantMaquina;
+  this.armadurasProcesadas = cantProcesadas;
+  this.totalEstabilizadas = cantProcesadas;
 
-  if (
-    this.estado === 'Cerrado' ||
-    (this.contadorMaquina !== undefined && Number(this.contadorMaquina) > 0)
-  ) {
-    this.diferencia = (Number(this.contadorMaquina) || 0) - this.totalEstabilizadas;
+  if (this.auditadoPorSupervisor || cantMaquina > 0 || cantProcesadas > 0) {
+    this.diferencia = cantMaquina - cantProcesadas;
   } else {
     this.diferencia = 0;
   }
@@ -551,9 +575,7 @@ TurnoEsquema.pre('save', function (next) {
     this.controlSinAnillar.anilladasReales = recibidas + producidas - dejadas;
   }
 
-  if (this.estado === 'Cerrado') {
-    this.liquidacion = calcularLiquidacionDesdePuestos(this);
-  }
+  this.liquidacion = calcularLiquidacionDesdePuestos(this);
 
   next();
 });
@@ -563,6 +585,8 @@ ModeloTurno.NOMINA_TRABAJADORES = NOMINA_TRABAJADORES;
 ModeloTurno.TARIFA_MAQUINA = TARIFA_MAQUINA;
 ModeloTurno.TARIFA_ESTABILIZADA = TARIFA_ESTABILIZADA;
 ModeloTurno.normalizarObjetoPuesto = normalizarObjetoPuesto;
+ModeloTurno.obtenerArmadurasProcesadasOficiales = obtenerArmadurasProcesadasOficiales;
+ModeloTurno.estaAuditadoPorSupervisor = estaAuditadoPorSupervisor;
 ModeloTurno.calcularLiquidacionDesdePuestos = calcularLiquidacionDesdePuestos;
 
 module.exports = ModeloTurno;

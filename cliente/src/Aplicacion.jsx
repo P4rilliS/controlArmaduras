@@ -1,13 +1,9 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import BarraNavegacion from './componentes/BarraNavegacion';
 import FormularioRegistro, { obtenerHoraAutomatica } from './componentes/FormularioRegistro';
-import TablaParciales from './componentes/TablaParciales';
 import ModalSupervisor from './componentes/ModalSupervisor';
 import PanelSupervisor from './componentes/PanelSupervisor';
-import {
-  calcularLiquidacionTurnoCliente,
-  obtenerResumenEquipoTurno
-} from './utilidades/exportarExcel';
+import { obtenerResumenEquipoTurno } from './utilidades/exportarExcel';
 import {
   CLAVE_TOKEN_TURNO_ACTIVO,
   generarTokenDispositivo,
@@ -16,8 +12,6 @@ import {
   crearNuevoTurno,
   reclamarControlDispositivo,
   actualizarMetadatosTurno,
-  registrarLoteParcial,
-  borrarLoteParcial,
   finalizarTurnoActivo,
   guardarYCerrarTurnoCompleto,
   verificarPinSupervisor
@@ -36,8 +30,8 @@ const CLAVE_STORAGE_ACTIVO = 'control_armaduras_turno_activo';
 
 /**
  * Componente principal de la Aplicación PWA de Control de Producción e Inventario de Armaduras.
- * Implementa control de acceso por sesión local del dispositivo (localStorage + tokenDispositivo)
- * sin necesidad de contraseñas ni códigos PIN.
+ * Flujo operativo simplificado en planta (solo apertura con asistencia y cierre de turno)
+ * y auditoría/liquidación financiera centralizada en el Panel del Supervisor.
  */
 const Aplicacion = () => {
   const [turnoActual, setTurnoActual] = useState(null);
@@ -68,7 +62,6 @@ const Aplicacion = () => {
   const [esModoStandalone, setEsModoStandalone] = useState(false);
   const [modalGuiaPWA, setModalGuiaPWA] = useState(false);
 
-  // Mostrar notificación temporal en pantalla
   const mostrarMensaje = useCallback((texto, tipo = 'exito') => {
     setNotificacion({ texto, tipo });
     setTimeout(() => {
@@ -76,7 +69,6 @@ const Aplicacion = () => {
     }, 4500);
   }, []);
 
-  // Capturar el evento beforeinstallprompt del navegador para instalar la PWA
   useEffect(() => {
     const instalacionActiva =
       window.matchMedia('(display-mode: standalone)').matches ||
@@ -104,7 +96,6 @@ const Aplicacion = () => {
     };
   }, [mostrarMensaje]);
 
-  // Ejecutar instalación nativa o mostrar guía paso a paso en móvil
   const manejarInstalarPWA = async () => {
     if (eventoInstalacionPWA) {
       eventoInstalacionPWA.prompt();
@@ -117,7 +108,6 @@ const Aplicacion = () => {
     }
   };
 
-  // Sincronizar respaldo en localStorage
   const guardarRespaldoLocal = (turno, listaHistorial = historialLocal) => {
     try {
       if (turno) {
@@ -131,7 +121,6 @@ const Aplicacion = () => {
     }
   };
 
-  // Consultar el turno activo desde el servidor
   const sincronizarTurnoConServidor = useCallback(async (silencioso = false) => {
     try {
       const respuesta = await consultarTurnoActivo();
@@ -151,7 +140,10 @@ const Aplicacion = () => {
         try {
           const turnoGuardado = localStorage.getItem(CLAVE_STORAGE_ACTIVO);
           if (turnoGuardado) {
-            setTurnoActual(JSON.parse(turnoGuardado));
+            const parsed = JSON.parse(turnoGuardado);
+            if (parsed && parsed.estado === 'En Progreso') {
+              setTurnoActual(parsed);
+            }
           }
         } catch {
           // Sin respaldo previo
@@ -160,7 +152,6 @@ const Aplicacion = () => {
     }
   }, []);
 
-  // Cargar el turno activo al iniciar la aplicación y sincronizar periódicamente en tiempo real
   useEffect(() => {
     sincronizarTurnoConServidor(false);
 
@@ -171,7 +162,6 @@ const Aplicacion = () => {
     return () => clearInterval(intervalo);
   }, [sincronizarTurnoConServidor]);
 
-  // Determinar si este dispositivo es el autorizado mediante comparación de token_turno_activo
   const turnoEnProgreso = Boolean(turnoActual && turnoActual.estado === 'En Progreso');
   const esDispositivoAutorizado = Boolean(
     !turnoEnProgreso ||
@@ -182,8 +172,7 @@ const Aplicacion = () => {
   const enModoConsulta = Boolean(turnoEnProgreso && !esDispositivoAutorizado);
 
   /**
-   * Inicia un nuevo turno generando el token maestro del dispositivo y guardándolo en localStorage
-   * bajo la clave "token_turno_activo", o actualiza metadatos si el dispositivo es el autorizado.
+   * Inicia un nuevo turno registrando los 3 puestos y el token maestro del dispositivo.
    */
   const manejarIniciarOActualizarTurno = async (datosTurno) => {
     setCargandoAccion(true);
@@ -196,7 +185,6 @@ const Aplicacion = () => {
         mostrarMensaje(respuesta.mensaje || 'Datos del equipo actualizados.');
         return respuesta.turno;
       } else if (!turnoActual || !turnoActual._id) {
-        // 1. Generar token maestro aleatorio y guardarlo en localStorage ('token_turno_activo')
         const nuevoTokenDispositivo = generarTokenDispositivo();
         localStorage.setItem(CLAVE_TOKEN_TURNO_ACTIVO, nuevoTokenDispositivo);
         setTokenLocalDispositivo(nuevoTokenDispositivo);
@@ -217,7 +205,6 @@ const Aplicacion = () => {
         mostrarMensaje(respuesta.mensaje || 'Turno iniciado correctamente en este dispositivo.');
         return respuesta.turno;
       } else {
-        // Actualización en modo respaldo local
         const actualizado = {
           ...turnoActual,
           ...datosTurno,
@@ -229,8 +216,6 @@ const Aplicacion = () => {
         return actualizado;
       }
     } catch (error) {
-      // Si el backend rechaza la creación con HTTP 400 porque ya existe un turno en progreso en planta,
-      // cargamos inmediatamente el turno activo en pantalla (entrará en Modo Consulta si fue abierto en otro equipo)
       if (error.turnoActivo) {
         setTurnoActual(error.turnoActivo);
         guardarRespaldoLocal(error.turnoActivo);
@@ -239,7 +224,6 @@ const Aplicacion = () => {
         return error.turnoActivo;
       }
 
-      // Si el servidor no está disponible, permitir operación en respaldo local
       if (error.message.includes('Failed to fetch') || error.message.includes('NetworkError')) {
         setConexionServidor(false);
 
@@ -265,15 +249,17 @@ const Aplicacion = () => {
           fechaCierre: null,
           horaCierre: '',
           tipoTurno: datosTurno.tipoTurno,
+          esProduccionInterna: Boolean(datosTurno.esProduccionInterna),
           puestoMaquina: datosTurno.puestoMaquina,
           puestoAnillador: datosTurno.puestoAnillador,
           puestoEstabilizador: datosTurno.puestoEstabilizador,
           encargado: datosTurno.encargado,
           operadores: datosTurno.operadores,
-          registrosParciales: [],
-          totalEstabilizadas: 0,
           contadorMaquina: 0,
+          armadurasProcesadas: 0,
+          totalEstabilizadas: 0,
           diferencia: 0,
+          auditadoPorSupervisor: false,
           estado: 'En Progreso',
           tokenDispositivo: tokenLocalGenerado,
           createdAt: ahoraISO
@@ -291,14 +277,13 @@ const Aplicacion = () => {
   };
 
   /**
-   * Mecanismo de Relevo / Emergencia (Sin Clave):
    * Transfiere el control del turno en progreso a este teléfono o computadora.
    */
   const manejarReclamarControlDispositivo = async () => {
     if (!turnoActual || turnoActual.estado !== 'En Progreso') return;
 
     const confirmado = window.confirm(
-      '¿Deseas transferir el control del turno a este teléfono? El dispositivo anterior perderá los permisos de edición.'
+      '¿Deseas transferir el control del turno a este dispositivo? El dispositivo anterior perderá los permisos de edición.'
     );
     if (!confirmado) return;
 
@@ -315,8 +300,7 @@ const Aplicacion = () => {
         guardarRespaldoLocal(respuesta.turno);
         setConexionServidor(true);
         mostrarMensaje(
-          respuesta.mensaje ||
-            'Control del turno transferido a este dispositivo. Ya puede registrar armaduras.'
+          respuesta.mensaje || 'Control del turno transferido exitosamente a este dispositivo.'
         );
       } else {
         localStorage.setItem(CLAVE_TOKEN_TURNO_ACTIVO, nuevoToken);
@@ -340,114 +324,16 @@ const Aplicacion = () => {
   };
 
   /**
-   * Registra un lote parcial de armaduras estabilizadas durante la jornada.
+   * Cierra el turno en planta sin exigir lotes parciales ni contador de máquina.
+   * Queda en estado "Cerrado" y "Pendiente de conteo" para que el supervisor lo audite y liquide.
    */
-  const manejarAgregarParcial = async (loteParcial, datosCabeceraRespaldo) => {
-    if (enModoConsulta) {
-      mostrarMensaje(
-        `Modo Consulta: Turno activo (${obtenerResumenEquipoTurno(turnoActual)}). Los controles están bloqueados en este dispositivo.`,
-        'error'
-      );
-      return false;
-    }
-
-    setCargandoAccion(true);
-    try {
-      let turnoObjetivo = turnoActual;
-
-      if (!turnoObjetivo || !turnoObjetivo._id) {
-        turnoObjetivo = await manejarIniciarOActualizarTurno(datosCabeceraRespaldo);
-        if (!turnoObjetivo) return false;
-      }
-
-      if (!String(turnoObjetivo._id).startsWith('local-')) {
-        const respuesta = await registrarLoteParcial(turnoObjetivo._id, loteParcial);
-        setTurnoActual(respuesta.turno);
-        guardarRespaldoLocal(respuesta.turno);
-        setConexionServidor(true);
-        mostrarMensaje(
-          `+${loteParcial.cantidad} armaduras estabilizadas registradas (${loteParcial.hora}).`
-        );
-        return true;
-      } else {
-        // Modo respaldo local
-        const nuevosParciales = [
-          ...(turnoObjetivo.registrosParciales || []),
-          { _id: `parcial-${Date.now()}`, ...loteParcial }
-        ];
-        const nuevoTotal = nuevosParciales.reduce(
-          (acc, item) => acc + (Number(item.cantidad) || 0),
-          0
-        );
-        const actualizado = {
-          ...turnoObjetivo,
-          registrosParciales: nuevosParciales,
-          totalEstabilizadas: nuevoTotal
-        };
-        setTurnoActual(actualizado);
-        guardarRespaldoLocal(actualizado);
-        mostrarMensaje(
-          `+${loteParcial.cantidad} armaduras registradas en respaldo local.`
-        );
-        return true;
-      }
-    } catch (error) {
-      mostrarMensaje(error.message || 'Error al registrar el lote parcial.', 'error');
-      sincronizarTurnoConServidor(true);
-      return false;
-    } finally {
-      setCargandoAccion(false);
-    }
-  };
-
-  /**
-   * Elimina un registro parcial antes del cierre de turno.
-   */
-  const manejarEliminarParcial = async (idParcial) => {
-    if (!turnoActual || turnoActual.estado === 'Cerrado' || enModoConsulta) return;
-    setCargandoAccion(true);
-    try {
-      if (!String(turnoActual._id).startsWith('local-')) {
-        const respuesta = await borrarLoteParcial(turnoActual._id, idParcial);
-        setTurnoActual(respuesta.turno);
-        guardarRespaldoLocal(respuesta.turno);
-        mostrarMensaje('Registro parcial eliminado y total recalculado.');
-      } else {
-        const nuevosParciales = (turnoActual.registrosParciales || []).filter(
-          (p) => p._id !== idParcial
-        );
-        const nuevoTotal = nuevosParciales.reduce(
-          (acc, item) => acc + (Number(item.cantidad) || 0),
-          0
-        );
-        const actualizado = {
-          ...turnoActual,
-          registrosParciales: nuevosParciales,
-          totalEstabilizadas: nuevoTotal
-        };
-        setTurnoActual(actualizado);
-        guardarRespaldoLocal(actualizado);
-        mostrarMensaje('Registro parcial eliminado.');
-      }
-    } catch (error) {
-      mostrarMensaje(error.message || 'No se pudo eliminar el registro parcial.', 'error');
-      sincronizarTurnoConServidor(true);
-    } finally {
-      setCargandoAccion(false);
-    }
-  };
-
-  /**
-   * Cierra definitivamente el turno ("Terminar Turno"), calculando la sumatoria de
-   * armaduras estabilizadas, la diferencia frente al contador de máquina y bloqueando edición.
-   */
-  const manejarTerminarTurno = async (contadorMaquina) => {
+  const manejarCerrarTurno = async () => {
     if (!turnoActual || enModoConsulta) return false;
     setCargandoAccion(true);
 
     try {
       if (!String(turnoActual._id).startsWith('local-')) {
-        const respuesta = await finalizarTurnoActivo(turnoActual._id, contadorMaquina);
+        const respuesta = await finalizarTurnoActivo(turnoActual._id);
         const turnoCerrado = respuesta.turno;
         setTurnoActual(null);
 
@@ -462,11 +348,10 @@ const Aplicacion = () => {
         guardarRespaldoLocal(null, nuevoHistorial);
         setConexionServidor(true);
         mostrarMensaje(
-          'Turno cerrado exitosamente. Consolidado guardado en MongoDB. Listo para abrir el siguiente turno.'
+          'Turno cerrado exitosamente. Quedó listo para el conteo oficial y liquidación del supervisor.'
         );
         return true;
       } else {
-        // Si el turno se creó en respaldo local, intentar consolidarlo en MongoDB primero
         try {
           const respuesta = await guardarYCerrarTurnoCompleto({
             fecha: turnoActual.fecha,
@@ -478,9 +363,7 @@ const Aplicacion = () => {
             puestoAnillador: turnoActual.puestoAnillador,
             puestoEstabilizador: turnoActual.puestoEstabilizador,
             encargado: turnoActual.encargado,
-            operadores: turnoActual.operadores,
-            registrosParciales: turnoActual.registrosParciales || [],
-            contadorMaquina: Number(contadorMaquina)
+            operadores: turnoActual.operadores
           });
           const turnoCerradoRemoto = respuesta.turno;
           setTurnoActual(null);
@@ -498,32 +381,21 @@ const Aplicacion = () => {
           guardarRespaldoLocal(null, nuevoHistorial);
           setConexionServidor(true);
           mostrarMensaje(
-            'Turno sincronizado y cerrado exitosamente en MongoDB. Listo para abrir el siguiente turno.'
+            'Turno sincronizado y cerrado en MongoDB. Pendiente de conteo oficial del supervisor.'
           );
           return true;
         } catch {
           const ahoraCierreISO = new Date().toISOString();
           const horaCierreActual = obtenerHoraAutomatica();
-          const sumaEstabilizadas = (turnoActual.registrosParciales || []).reduce(
-            (acc, item) => acc + (Number(item.cantidad) || 0),
-            0
-          );
-          const liquidacionLocal = calcularLiquidacionTurnoCliente(
-            {
-              ...turnoActual,
-              totalEstabilizadas: sumaEstabilizadas,
-              contadorMaquina: Number(contadorMaquina)
-            },
-            Number(contadorMaquina)
-          );
           const turnoCerradoLocal = {
             ...turnoActual,
             fechaCierre: ahoraCierreISO,
             horaCierre: horaCierreActual,
-            totalEstabilizadas: sumaEstabilizadas,
-            contadorMaquina: Number(contadorMaquina),
-            diferencia: Number(contadorMaquina) - sumaEstabilizadas,
-            liquidacion: liquidacionLocal,
+            contadorMaquina: 0,
+            armadurasProcesadas: 0,
+            totalEstabilizadas: 0,
+            diferencia: 0,
+            auditadoPorSupervisor: false,
             estado: 'Cerrado',
             updatedAt: ahoraCierreISO
           };
@@ -545,17 +417,6 @@ const Aplicacion = () => {
     } finally {
       setCargandoAccion(false);
     }
-  };
-
-  /**
-   * Limpia la vista después de haber cerrado un turno para iniciar el siguiente.
-   */
-  const manejarLimpiarParaNuevoTurno = () => {
-    setTurnoActual(null);
-    localStorage.removeItem(CLAVE_STORAGE_ACTIVO);
-    localStorage.removeItem(CLAVE_TOKEN_TURNO_ACTIVO);
-    setTokenLocalDispositivo('');
-    mostrarMensaje('Vista lista para registrar el siguiente turno.');
   };
 
   /**
@@ -590,7 +451,6 @@ const Aplicacion = () => {
     }
   };
 
-  // Combinar historial local con el turno actual para el modo respaldo (memoizado para evitar recreaciones en cada polling)
   const listaRespaldoParaSupervisor = useMemo(
     () =>
       turnoActual
@@ -604,7 +464,7 @@ const Aplicacion = () => {
 
   return (
     <div className="min-h-screen flex flex-col bg-slate-100 w-full overflow-x-hidden">
-      {/* Barra Superior de Planta con Botones "Instalar App en el Teléfono" y "Acceso Supervisor" */}
+      {/* Barra Superior de Planta */}
       <BarraNavegacion
         turnoActual={turnoActual}
         modoSupervisor={modoSupervisor}
@@ -618,14 +478,15 @@ const Aplicacion = () => {
         alInstalarPWA={manejarInstalarPWA}
       />
 
-      {/* Banner destacado de instalación PWA cuando el navegador ofrece instalación directa */}
+      {/* Banner destacado de instalación PWA */}
       {eventoInstalacionPWA && !esModoStandalone && (
         <div className="bg-blue-700 text-white px-4 py-3 shadow-md">
           <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 text-sm font-semibold text-center sm:text-left">
               <Smartphone className="w-5 h-5 text-amber-300 shrink-0" />
               <span>
-                Instale <strong>Control de Armaduras</strong> en su teléfono o tablet para abrirla a pantalla completa.
+                Instale <strong>Control de Armaduras</strong> en su teléfono o tablet para abrirla a
+                pantalla completa.
               </span>
             </div>
             <button
@@ -639,7 +500,7 @@ const Aplicacion = () => {
         </div>
       )}
 
-      {/* BANNER INFORMATIVO DE MODO SOLO LECTURA / CONSULTA Y BOTÓN DISCRETO DE RELEVO */}
+      {/* BANNER INFORMATIVO DE MODO SOLO LECTURA / CONSULTA Y BOTÓN DE RELEVO */}
       {!modoSupervisor && enModoConsulta && (
         <div className="bg-amber-100 border-b-2 border-amber-400 px-3 sm:px-6 py-3.5 shadow-sm">
           <div className="max-w-7xl mx-auto flex flex-col md:flex-row items-start md:items-center justify-between gap-3">
@@ -648,7 +509,7 @@ const Aplicacion = () => {
               <span className="underline decoration-amber-600 font-black">
                 {obtenerResumenEquipoTurno(turnoActual)}
               </span>
-              ). Los controles de registro están bloqueados en este dispositivo.
+              ). El cierre del turno está bloqueado en este dispositivo.
             </div>
 
             <div className="flex flex-wrap items-center gap-2 w-full md:w-auto justify-end shrink-0">
@@ -658,7 +519,7 @@ const Aplicacion = () => {
                 className="min-h-[38px] px-3 py-1.5 rounded-lg bg-white hover:bg-amber-50 text-slate-700 border border-amber-300 font-bold text-xs inline-flex items-center gap-1.5 transition cursor-pointer"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
-                <span>Actualizar en vivo</span>
+                <span>Actualizar</span>
               </button>
 
               <button
@@ -675,7 +536,7 @@ const Aplicacion = () => {
         </div>
       )}
 
-      {/* Notificaciones flotantes de confirmación o alerta */}
+      {/* Notificaciones flotantes */}
       {notificacion && (
         <div className="max-w-7xl mx-auto w-full px-3 sm:px-6 lg:px-8 pt-4">
           <div
@@ -706,70 +567,38 @@ const Aplicacion = () => {
         </div>
       )}
 
-      {/* Contenido Principal Responsivo con Renderizado Condicional Mutuamente Excluyente */}
+      {/* Contenido Principal Responsivo */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-6">
         {modoSupervisor ? (
           <PanelSupervisor
             claveSupervisor={claveSupervisorActiva}
             turnosRespaldoLocal={listaRespaldoParaSupervisor}
           />
-        ) : !turnoEnProgreso ? (
-          /* ESTADO 1: SIN TURNO ACTIVO (!turnoActual || turnoActual.estado !== 'En Progreso')
-             Muestra ÚNICAMENTE "1. Apertura de Turno y Personal" centrado con max-w-xl mx-auto */
-          <div className="w-full max-w-xl mx-auto py-2 sm:py-4">
+        ) : (
+          <div className="w-full py-2 sm:py-4">
             <FormularioRegistro
-              turnoActual={null}
+              turnoActual={turnoEnProgreso ? turnoActual : null}
               esDispositivoAutorizado={esDispositivoAutorizado}
               alReclamarControlDispositivo={manejarReclamarControlDispositivo}
               alIniciarOActualizarTurno={manejarIniciarOActualizarTurno}
-              alAgregarParcial={manejarAgregarParcial}
+              alCerrarTurno={manejarCerrarTurno}
               cargandoAccion={cargandoAccion}
             />
-          </div>
-        ) : (
-          /* ESTADO 2: CON TURNO ABIERTO EN CURSO (turnoActual && turnoActual.estado === 'En Progreso')
-             Oculta la tarjeta 1 y muestra cintillo compacto + Sección 2 + Entregas Parciales + Sección 3 */
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6 items-start">
-            {/* Columna Izquierda: Cintillo Compacto del Turno Activo y Sección 2 (Registro Parcial) */}
-            <div className="lg:col-span-5 w-full">
-              <FormularioRegistro
-                turnoActual={turnoActual}
-                esDispositivoAutorizado={esDispositivoAutorizado}
-                alReclamarControlDispositivo={manejarReclamarControlDispositivo}
-                alIniciarOActualizarTurno={manejarIniciarOActualizarTurno}
-                alAgregarParcial={manejarAgregarParcial}
-                cargandoAccion={cargandoAccion}
-              />
-            </div>
-
-            {/* Columna Derecha: Entregas Parciales en Tiempo Real y Sección 3 (Cierre de Turno) */}
-            <div className="lg:col-span-7 w-full">
-              <TablaParciales
-                turnoActual={turnoActual}
-                esDispositivoAutorizado={esDispositivoAutorizado}
-                alEliminarParcial={manejarEliminarParcial}
-                alTerminarTurno={manejarTerminarTurno}
-                alLimpiarParaNuevoTurno={manejarLimpiarParaNuevoTurno}
-                cargandoAccion={cargandoAccion}
-              />
-            </div>
           </div>
         )}
       </main>
 
-      {/* Pie de página institucional de planta */}
+      {/* Pie de página institucional */}
       <footer className="bg-slate-900 text-slate-400 text-xs py-4 border-t border-slate-800 mt-8">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-2 text-center sm:text-left">
           <span>
-            Sistema Industrial de Control de Producción e Inventario de Armaduras · PWA Instalable
+            Sistema Industrial de Control de Producción y Nómina de Armaduras · PWA Instalable
           </span>
-          <span>
-            Control de Sesión por Dispositivo · Nómina Autorizada de Planta
-          </span>
+          <span>Control Centralizado por Supervisión · Nómina Autorizada de Planta</span>
         </div>
       </footer>
 
-      {/* Modal de Autenticación con Clave para el Panel Exclusivo del Supervisor */}
+      {/* Modal de Autenticación del Supervisor */}
       <ModalSupervisor
         abierto={modalSupervisorAbierto}
         alCerrar={() => setModalSupervisorAbierto(false)}
@@ -777,16 +606,14 @@ const Aplicacion = () => {
         cargando={cargandoAccion}
       />
 
-      {/* Modal de Guía de Instalación PWA para navegadores móviles (Android / iPhone / iPad) */}
+      {/* Modal de Guía de Instalación PWA */}
       {modalGuiaPWA && (
         <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-md overflow-hidden">
             <div className="bg-blue-700 text-white px-5 py-4 flex items-center justify-between">
               <div className="flex items-center gap-2.5">
                 <Smartphone className="w-6 h-6 text-amber-300 shrink-0" />
-                <h3 className="font-extrabold text-base">
-                  Instalar App en el Teléfono
-                </h3>
+                <h3 className="font-extrabold text-base">Instalar App en el Teléfono</h3>
               </div>
               <button
                 type="button"
@@ -799,7 +626,8 @@ const Aplicacion = () => {
 
             <div className="p-5 space-y-4 text-sm text-slate-700">
               <p className="font-semibold text-slate-900">
-                Siga estos pasos según su dispositivo para instalar <strong>Armaduras</strong> en su pantalla de inicio a pantalla completa:
+                Siga estos pasos según su dispositivo para instalar <strong>Armaduras</strong> en su
+                pantalla de inicio a pantalla completa:
               </p>
 
               <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 space-y-1">
@@ -810,26 +638,27 @@ const Aplicacion = () => {
                   1. Toque el botón de menú del navegador (<strong>⋮</strong> arriba a la derecha).
                 </p>
                 <p>
-                  2. Seleccione <strong>&quot;Instalar aplicación&quot;</strong> o <strong>&quot;Agregar a la pantalla principal&quot;</strong>.
+                  2. Seleccione <strong>&quot;Instalar aplicación&quot;</strong> o{' '}
+                  <strong>&quot;Agregar a la pantalla principal&quot;</strong>.
                 </p>
               </div>
 
               <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 space-y-1">
-                <span className="font-extrabold text-blue-700 block">
+                <span className="font-extrabold text-slate-800 block">
                   En iPhone o iPad (Safari):
                 </span>
                 <p>
-                  1. Toque el botón <strong>Compartir</strong> en la barra inferior de Safari.
+                  1. Toque el botón de compartir (<strong>⎋</strong> en la barra inferior).
                 </p>
                 <p>
-                  2. Elija <strong>&quot;Agregar a inicio&quot;</strong> y confirme con <strong>Agregar</strong>.
+                  2. Deslice hacia abajo y toque <strong>&quot;Agregar a inicio&quot;</strong>.
                 </p>
               </div>
 
               <button
                 type="button"
                 onClick={() => setModalGuiaPWA(false)}
-                className="w-full min-h-[48px] py-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-extrabold text-base shadow cursor-pointer"
+                className="w-full min-h-[48px] py-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold cursor-pointer"
               >
                 Entendido
               </button>
